@@ -1,0 +1,45 @@
+# Unity generated
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Uu]ser[Ss]ettings/
+/*.csproj
+/*.unityproj
+/*.sln
+/*.suo
+/*.tmp
+/*.user
+/*.userprefs
+/*.pidb
+/*.booproj
+/*.svd
+/*.pdb
+/*.mdb
+*.log
+
+# Unity3D generated meta files
+/[Aa]ssets/**/*.meta
+
+# Crashlytics
+/.fabric/
+
+# OS generated
+.DS_Store
+ehthumbs.db
+Icon?
+Thumbs.db
+
+# Visual Studio cache
+.vs/
+.vscode/
+
+# Rider
+.idea/
+
+# Gradle
+.gradle/
+
+# Optional: keep Packages manifest if you want package resolution reproducible
+#!/Packages/manifest.json
