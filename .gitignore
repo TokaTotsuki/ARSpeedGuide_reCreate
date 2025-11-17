@@ -1,26 +1,26 @@
-# Unity generated
+# Unity generated directories
 /[Ll]ibrary/
 /[Tt]emp/
 /[Oo]bj/
 /[Bb]uild/
 /[Bb]uilds/
 /[Uu]ser[Ss]ettings/
-/*.csproj
-/*.unityproj
-/*.sln
-/*.suo
-/*.tmp
-/*.user
-/*.userprefs
-/*.pidb
-/*.booproj
-/*.svd
-/*.pdb
-/*.mdb
-*.log
+/Logs/
 
-# Unity3D generated meta files
-/[Aa]ssets/**/*.meta
+# IDE & editor files (comment out if you want to version control .sln/.csproj)
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.log
 
 # Crashlytics
 /.fabric/
@@ -31,15 +31,24 @@ ehthumbs.db
 Icon?
 Thumbs.db
 
-# Visual Studio cache
+# IDE cache
 .vs/
 .vscode/
-
-# Rider
 .idea/
 
-# Gradle
+# Gradle (Android builds)
 .gradle/
+local.properties
 
-# Optional: keep Packages manifest if you want package resolution reproducible
-#!/Packages/manifest.json
+# Secrets & API Keys (do NOT commit real keys)
+.env
+.env.local
+.env.*.local
+
+# Android build artifacts
+/Android/build/
+/Android/local.properties
+
+# Keep package manifests for reproducibility
+!Packages/manifest.json
+!Packages/packages-lock.json
