@@ -44,6 +44,7 @@ local.properties
 .env
 .env.local
 .env.*.local
+Assets/Resources/ApiKeyConfig.txt
 
 # Android build artifacts
 /Android/build/

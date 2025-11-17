@@ -378,7 +378,8 @@ public class ARNavigationManager : MonoBehaviour
         foreach (var point in routePath)
         {
             // 地形データに基づいてアンカーを解決
-            var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 0, Quaternion.identity);
+            // 高さを地形から1m浮かせる。回転は常に真上を向くように固定する。
+            var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 1.0, Quaternion.identity);
             yield return promise;
             var result = promise.Result;
 
@@ -424,7 +425,9 @@ public class ARNavigationManager : MonoBehaviour
         }
 
         // 地形データに基づいてアンカーを解決
-        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(pose.Latitude, pose.Longitude, 0, Quaternion.identity);
+        // 高さを地形から1m浮かせる。回転は常に真上を向くように固定する。
+        // カメラの向き(pose.EunRotation)は使用しない。
+        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(pose.Latitude, pose.Longitude, 1.0, Quaternion.identity);
         yield return promise;
         var result = promise.Result;
 

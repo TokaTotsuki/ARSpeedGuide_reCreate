@@ -18,13 +18,13 @@ public class GoogleApiHelperEditor : EditorWindow
 
     private void OnEnable()
     {
-        apiKey = EditorPrefs.GetString("ARSPEEDGUIDE_API_KEY", "");
+        apiKey = PlayerPrefs.GetString("ARSPEEDGUIDE_API_KEY", "");
     }
 
     private void OnGUI()
     {
-        GUILayout.Label("ARSPEEDGUIDE API Key (Editor only)", EditorStyles.boldLabel);
-        EditorGUILayout.HelpBox("Set your Google API key for editor testing only. Do not commit keys to source control.", MessageType.Warning);
+        GUILayout.Label("ARSPEEDGUIDE API Key (Editor & Android)", EditorStyles.boldLabel);
+        EditorGUILayout.HelpBox("Set your Google API key. This is saved to PlayerPrefs and works on both Editor and Android builds.", MessageType.Warning);
 
         EditorGUI.BeginChangeCheck();
         apiKey = EditorGUILayout.TextField("API Key", apiKey);
@@ -35,17 +35,18 @@ public class GoogleApiHelperEditor : EditorWindow
 
         EditorGUILayout.Space();
         EditorGUILayout.BeginHorizontal();
-        if (GUILayout.Button("Save to EditorPrefs"))
+        if (GUILayout.Button("Save to PlayerPrefs"))
         {
-            EditorPrefs.SetString("ARSPEEDGUIDE_API_KEY", apiKey ?? string.Empty);
-            Debug.Log("ARSPEEDGUIDE: API key saved to EditorPrefs (editor-only).");
+            PlayerPrefs.SetString("ARSPEEDGUIDE_API_KEY", apiKey ?? string.Empty);
+            PlayerPrefs.Save();
+            Debug.Log("ARSPEEDGUIDE: API key saved to PlayerPrefs (works on Editor & Android).");
         }
 
-        if (GUILayout.Button("Clear EditorPrefs"))
+        if (GUILayout.Button("Clear PlayerPrefs"))
         {
-            EditorPrefs.DeleteKey("ARSPEEDGUIDE_API_KEY");
+            PlayerPrefs.DeleteKey("ARSPEEDGUIDE_API_KEY");
             apiKey = string.Empty;
-            Debug.Log("ARSPEEDGUIDE: EditorPrefs API key cleared.");
+            Debug.Log("ARSPEEDGUIDE: PlayerPrefs API key cleared.");
         }
         EditorGUILayout.EndHorizontal();
 
@@ -55,8 +56,9 @@ public class GoogleApiHelperEditor : EditorWindow
             if (!string.IsNullOrEmpty(env))
             {
                 apiKey = env;
-                EditorPrefs.SetString("ARSPEEDGUIDE_API_KEY", apiKey);
-                Debug.Log("ARSPEEDGUIDE: Copied API key from environment and saved to EditorPrefs.");
+                PlayerPrefs.SetString("ARSPEEDGUIDE_API_KEY", apiKey);
+                PlayerPrefs.Save();
+                Debug.Log("ARSPEEDGUIDE: Copied API key from environment and saved to PlayerPrefs.");
             }
             else
             {
@@ -65,6 +67,6 @@ public class GoogleApiHelperEditor : EditorWindow
         }
 
         EditorGUILayout.Space();
-        EditorGUILayout.HelpBox("Reminder: Remove any real keys before creating commits or pushing to remotes. Use CI secrets for builds.", MessageType.Info);
+        EditorGUILayout.HelpBox("For Android APK: API key is read from PlayerPrefs (if set in editor) or from Assets/Resources/ApiKeyConfig.txt (if present).", MessageType.Info);
     }
 }

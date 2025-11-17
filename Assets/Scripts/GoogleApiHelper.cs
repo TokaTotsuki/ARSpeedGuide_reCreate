@@ -10,24 +10,46 @@ using System.Text;
 /// </summary>
 public static class GoogleApiHelper
 {
-    // API キーは環境変数 `ARSPEEDGUIDE_API_KEY` から取得します。
-    // (エディタ実行時のみ) EditorPrefs に設定しておくこともできます。
+    // API キーの取得優先順位:
+    // 1. PlayerPrefs (エディタ/Android で共通) - ユーザーが設定可能
+    // 2. 環境変数 (エディタのみ - ビルド時注入用)
+    // 3. Resources/apikey.txt (ビルド時に埋め込み可能)
+
+    private const string PREFS_KEY = "ARSPEEDGUIDE_API_KEY";
+
+    public static void SetApiKeyInPlayerPrefs(string apiKey)
+    {
+        PlayerPrefs.SetString(PREFS_KEY, apiKey ?? "");
+        PlayerPrefs.Save();
+        Debug.Log("[GoogleApiHelper] API key saved to PlayerPrefs.");
+    }
 
     private static string GetApiKey()
     {
-        // まず環境変数を確認
-        string key = Environment.GetEnvironmentVariable("ARSPEEDGUIDE_API_KEY");
-#if UNITY_EDITOR
-        if (string.IsNullOrEmpty(key))
+        // 優先順位 1: PlayerPrefs (エディタ/Android 共通、最優先)
+        string key = PlayerPrefs.GetString(PREFS_KEY, "");
+        if (!string.IsNullOrEmpty(key))
+            return key;
+
+        // 優先順位 2: 環境変数 (エディタのみ、CI/CD 環境用)
+        key = Environment.GetEnvironmentVariable("ARSPEEDGUIDE_API_KEY");
+        if (!string.IsNullOrEmpty(key))
+            return key;
+
+        // 優先順位 3: Resources フォルダの設定ファイル
+        try
         {
-            try
+            var configAsset = Resources.Load<TextAsset>("ApiKeyConfig");
+            if (configAsset != null)
             {
-                key = UnityEditor.EditorPrefs.GetString("ARSPEEDGUIDE_API_KEY", "");
+                key = configAsset.text.Trim();
+                if (!string.IsNullOrEmpty(key))
+                    return key;
             }
-            catch { }
         }
-#endif
-        return key;
+        catch { }
+
+        return "";
     }
 
     /// <summary>
@@ -38,7 +60,11 @@ public static class GoogleApiHelper
         var apiKey = GetApiKey();
         if (string.IsNullOrEmpty(apiKey))
         {
-            Debug.LogError("[GoogleApiHelper] API key not configured. Set ARSPEEDGUIDE_API_KEY environment variable or EditorPrefs.");
+            Debug.LogError("[GoogleApiHelper] API key not configured.\n" +
+                "Options:\n" +
+                "1. (Android/Editor) Call SetApiKeyInPlayerPrefs() or use Tools → ARSpeedGuide → Set Google API Key\n" +
+                "2. (Editor) Set environment variable ARSPEEDGUIDE_API_KEY\n" +
+                "3. (Android) Place API key in Assets/Resources/ApiKeyConfig.txt");
             return null;
         }
 
@@ -75,7 +101,11 @@ public static class GoogleApiHelper
         var apiKey = GetApiKey();
         if (string.IsNullOrEmpty(apiKey))
         {
-            Debug.LogError("[GoogleApiHelper] API key not configured. Set ARSPEEDGUIDE_API_KEY environment variable or EditorPrefs.");
+            Debug.LogError("[GoogleApiHelper] API key not configured.\n" +
+                "Options:\n" +
+                "1. (Android/Editor) Call SetApiKeyInPlayerPrefs() or use Tools → ARSpeedGuide → Set Google API Key\n" +
+                "2. (Editor) Set environment variable ARSPEEDGUIDE_API_KEY\n" +
+                "3. (Android) Place API key in Assets/Resources/ApiKeyConfig.txt");
             return null;
         }
 
