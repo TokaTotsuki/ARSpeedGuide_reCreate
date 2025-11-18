@@ -17,6 +17,7 @@ public class ARNavigationManager : MonoBehaviour
     public ARAnchorManager AnchorManager; // アンカーを管理するために追加
     [Header("Route Visualization")]
     public GameObject AnchorPrefab; // 経路上のポイントを示すためのプレハブ
+    public GameObject LineObject; // LineRendererを持つGameObject
 
     [Header("UI Elements")]
     public TMP_InputField DestinationInputField; // TMP_InputFieldに変更
@@ -27,11 +28,33 @@ public class ARNavigationManager : MonoBehaviour
     private NewPlace _foundPlace;
     private ARGeospatialAnchor _currentLocationAnchor; // 現在地を示すアンカーを保持する変数
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
+    private LineRenderer _lineRenderer; // LineRendererコンポーネント
 
     private void Start()
     {
         // ボタンにクリックイベントを登録
         NavigateButton.onClick.AddListener(OnNavigateButtonClick);
+
+        // LineRendererの初期化
+        if (LineObject != null)
+        {
+            _lineRenderer = LineObject.GetComponent<LineRenderer>();
+            if (_lineRenderer == null)
+            {
+                Debug.LogError("LineObjectにLineRendererコンポーネントがありません。");
+            }
+            _lineRenderer.positionCount = 0;
+        }
+        else
+        {
+            Debug.LogError("LineObjectが設定されていません。");
+        }
+    }
+
+    private void Update()
+    {
+        // ルートアンカーがあれば、毎フレームLineRendererを更新
+        UpdateLineRenderer();
     }
 
     /// <summary>
@@ -372,37 +395,66 @@ public class ARNavigationManager : MonoBehaviour
         }
         _routeAnchors.Clear();
 
-        var createdAnchorCount = 0;
+        // LineRendererをリセット
+        if (_lineRenderer != null)
+        {
+            _lineRenderer.positionCount = 0;
+        }
 
-        // パス上の各ポイントにアンカーを作成
+        int totalPoints = routePath.Count;
+        int resolvedCount = 0;
+
+        // パス上の各ポイントにアンカーを作成（並列処理）
         foreach (var point in routePath)
         {
-            // 地形データに基づいてアンカーを解決
-            // 高さを地形から1m浮かせる。回転は常に真上を向くように固定する。
-            var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 1.0, Quaternion.identity);
-            yield return promise;
-            var result = promise.Result;
+            StartCoroutine(ResolveAndAddAnchor(point, totalPoints, () => {
+                resolvedCount++;
+                if (resolvedCount == totalPoints)
+                {
+                    // 全アンカー配置完了後にLineRendererを更新
+                    UpdateLineRendererOnce();
+                    int successCount = _routeAnchors.Count;
+                    if (successCount > 0)
+                    {
+                        SetStatusText($"{successCount}個のアンカーをAR空間に配置しました。");
+                        Debug.Log($"[DrawRoute] Successfully created {successCount} anchors.");
+                    }
+                    else
+                    {
+                        SetStatusText("アンカーの作成に失敗しました。ログを確認してください。");
+                        Debug.LogError("[DrawRoute] Failed to create any anchors.");
+                    }
+                }
+            }));
+        }
+        yield break;
+    }
 
-            if (result.Anchor != null)
-            {
-                // アンカーの位置にプレハブをインスタンス化
-                Instantiate(AnchorPrefab, result.Anchor.transform);
-                _routeAnchors.Add(result.Anchor);
-                createdAnchorCount++;
-            }
-            else
-            {
-                Debug.LogWarning($"[DrawRoute] Failed to resolve anchor for point ({point.latitude}, {point.longitude}). Status: {result.TerrainAnchorState}");
-            }
+    /// <summary>
+    /// 単一のアンカーを非同期で解決して追加します。
+    /// </summary>
+    private IEnumerator ResolveAndAddAnchor(LatLng point, int totalCount, System.Action onComplete)
+    {
+        // 地形データに基づいてアンカーを解決
+        // 高さを地形から1m浮かせる。Y軸を90度回転（参考実装に合わせる）
+        Quaternion rotation = Quaternion.Euler(0f, 90f, 0f);
+        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 1.0, rotation);
+        yield return promise;
+        var result = promise.Result;
+
+        if (result.TerrainAnchorState == TerrainAnchorState.Success && result.Anchor != null)
+        {
+            // アンカーの位置にプレハブをインスタンス化
+            Instantiate(AnchorPrefab, result.Anchor.transform);
+            _routeAnchors.Add(result.Anchor);
+            Debug.Log($"[DrawRoute] Anchor created at ({point.latitude}, {point.longitude})");
+        }
+        else
+        {
+            Debug.LogWarning($"[DrawRoute] Failed to resolve anchor for point ({point.latitude}, {point.longitude}). Status: {result.TerrainAnchorState}");
         }
 
-        if (createdAnchorCount > 0) {
-            SetStatusText($"{createdAnchorCount}個のアンカーをAR空間に配置しました。");
-            Debug.Log($"[DrawRoute] Successfully created {createdAnchorCount} anchors.");
-        } else {
-            SetStatusText("アンカーの作成に失敗しました。ログを確認してください。");
-            Debug.LogError("[DrawRoute] Failed to create any anchors.");
-        }
+        onComplete?.Invoke();
     }
 
     /// <summary>
@@ -412,11 +464,11 @@ public class ARNavigationManager : MonoBehaviour
     private IEnumerator PlaceAnchorAtCurrentLocation(GeospatialPose pose)
     {
         // 既存の現在地アンカーがあれば削除
-        if (_currentLocationAnchor != null) // _currentLocationAnchorがnullでないことを確認
+        if (_currentLocationAnchor != null)
         {
             Destroy(_currentLocationAnchor.gameObject);
         }
-        _currentLocationAnchor = null; // 参照をクリア
+        _currentLocationAnchor = null;
 
         if (AnchorPrefab == null)
         {
@@ -425,13 +477,13 @@ public class ARNavigationManager : MonoBehaviour
         }
 
         // 地形データに基づいてアンカーを解決
-        // 高さを地形から1m浮かせる。回転は常に真上を向くように固定する。
-        // カメラの向き(pose.EunRotation)は使用しない。
-        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(pose.Latitude, pose.Longitude, 1.0, Quaternion.identity);
+        // 高さを地形から1m浮かせる。Y軸を90度回転（参考実装に合わせる）
+        Quaternion rotation = Quaternion.Euler(0f, 90f, 0f);
+        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(pose.Latitude, pose.Longitude, 1.0, rotation);
         yield return promise;
         var result = promise.Result;
 
-        if (result.Anchor != null)
+        if (result.TerrainAnchorState == TerrainAnchorState.Success && result.Anchor != null)
         {
             _currentLocationAnchor = result.Anchor;
             Instantiate(AnchorPrefab, _currentLocationAnchor.transform);
@@ -440,6 +492,42 @@ public class ARNavigationManager : MonoBehaviour
         else
         {
             Debug.LogWarning($"[Anchor] 現在地のアンカー解決に失敗しました。 Status: {result.TerrainAnchorState}");
+        }
+    }
+
+    /// <summary>
+    /// LineRendererの頂点位置をアンカーの位置に合わせて更新します（毎フレーム）。
+    /// </summary>
+    private void UpdateLineRenderer()
+    {
+        if (_lineRenderer != null && _routeAnchors != null && _routeAnchors.Count > 1)
+        {
+            // LineRendererの頂点数が正しく設定されているか確認
+            if (_lineRenderer.positionCount != _routeAnchors.Count)
+            {
+                _lineRenderer.positionCount = _routeAnchors.Count;
+            }
+            // 各アンカーの現在のTransform位置でLineRendererの頂点を更新
+            for (int i = 0; i < _routeAnchors.Count; i++)
+            {
+                _lineRenderer.SetPosition(i, _routeAnchors[i].transform.position);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 全アンカー配置完了後に一度だけLineRendererを更新します。
+    /// </summary>
+    private void UpdateLineRendererOnce()
+    {
+        if (_lineRenderer != null && _routeAnchors != null && _routeAnchors.Count > 0)
+        {
+            _lineRenderer.positionCount = _routeAnchors.Count;
+            for (int i = 0; i < _routeAnchors.Count; i++)
+            {
+                _lineRenderer.SetPosition(i, _routeAnchors[i].transform.position);
+            }
+            Debug.Log($"[LineRenderer] Updated with {_routeAnchors.Count} positions.");
         }
     }
 }
