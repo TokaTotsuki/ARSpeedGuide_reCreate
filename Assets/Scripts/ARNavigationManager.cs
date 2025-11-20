@@ -55,6 +55,31 @@ public class ARNavigationManager : MonoBehaviour
     {
         // ルートアンカーがあれば、毎フレームLineRendererを更新
         UpdateLineRenderer();
+        
+        // デバッグ: 現在地アンカーの位置を定期的にログ出力（5秒ごと）
+        if (_currentLocationAnchor != null && Time.frameCount % 300 == 0)
+        {
+            Debug.Log($"[Debug] Current Location Anchor World Position: {_currentLocationAnchor.transform.position}");
+            var pose = EarthManager.CameraGeospatialPose;
+            Debug.Log($"[Debug] Camera Geospatial Pose - Lat: {pose.Latitude:F6}, Lng: {pose.Longitude:F6}, Tracking: {EarthManager.EarthTrackingState}");
+            
+            // カメラからの相対位置を計算
+            Vector3 relativePos = _currentLocationAnchor.transform.position - Camera.main.transform.position;
+            Vector3 cameraForward = Camera.main.transform.forward;
+            float angle = Vector3.Angle(cameraForward, relativePos);
+            Debug.Log($"[Debug] Anchor relative to camera: Distance={relativePos.magnitude:F1}m, Angle={angle:F1}°, Direction={(relativePos.x > 0 ? "Right" : "Left")}/{(relativePos.z > 0 ? "Forward" : "Back")}");
+        }
+        
+        // デバッグ: 最初のルートアンカーの視認性チェック（10秒ごと）
+        if (_routeAnchors != null && _routeAnchors.Count > 0 && Time.frameCount % 600 == 0)
+        {
+            var firstAnchor = _routeAnchors[0];
+            Vector3 relativePos = firstAnchor.transform.position - Camera.main.transform.position;
+            Vector3 cameraForward = Camera.main.transform.forward;
+            float angle = Vector3.Angle(cameraForward, relativePos);
+            bool inView = angle < 60f; // カメラ視野角内かチェック（仮定: 60度）
+            Debug.Log($"[Debug] First route anchor: Distance={relativePos.magnitude:F1}m, Angle={angle:F1}°, InView={inView}, Position={firstAnchor.transform.position}");
+        }
     }
 
     /// <summary>
@@ -67,6 +92,14 @@ public class ARNavigationManager : MonoBehaviour
         {
             SetStatusText("目的地を入力してください。");
             return;
+        }
+
+        // Geospatial状態の事前チェック
+        if (EarthManager != null)
+        {
+            Debug.Log($"[PreCheck] EarthState: {EarthManager.EarthState}, TrackingState: {EarthManager.EarthTrackingState}");
+            var pose = EarthManager.CameraGeospatialPose;
+            Debug.Log($"[PreCheck] Current Pose - Lat: {pose.Latitude:F6}, Lng: {pose.Longitude:F6}, Accuracy: {pose.HorizontalAccuracy}m");
         }
 
         // 非同期でナビゲーション処理を開始
@@ -261,10 +294,11 @@ public class ARNavigationManager : MonoBehaviour
         }
 
         SetStatusText($"現在地の取得に成功！\n水平精度: {currentPose.HorizontalAccuracy:F1}m");
+        Debug.Log($"[Geospatial] Current Position - Lat: {currentPose.Latitude}, Lng: {currentPose.Longitude}, Alt: {currentPose.Altitude}");
+        Debug.Log($"[Geospatial] Accuracy - Horizontal: {currentPose.HorizontalAccuracy}m, Vertical: {currentPose.VerticalAccuracy}m");
+        Debug.Log($"[Geospatial] Orientation Yaw Accuracy: {currentPose.OrientationYawAccuracy} degrees");
+        Debug.Log($"[EarthManager] Tracking State: {EarthManager.EarthTrackingState}, Earth State: {EarthManager.EarthState}");
         yield return new WaitForSeconds(1.0f); // ユーザーがメッセージを読めるように少し待機
-
-        // 現在地にアンカーを設置
-        yield return StartCoroutine(PlaceAnchorAtCurrentLocation(currentPose));
 
         const string url = "https://routes.googleapis.com/directions/v2:computeRoutes";
         const string fieldMask = "routes.polyline.encodedPolyline";
@@ -308,6 +342,17 @@ public class ARNavigationManager : MonoBehaviour
 
             // ポリラインをデコードしてARアンカーを設置
             List<LatLng> decodedPath = DecodePolyline(encodedPolyline);
+            
+            // 現在地を取得してルートの最初に追加
+            GeospatialPose currentLocation = EarthManager.CameraGeospatialPose;
+            LatLng currentLatLng = new LatLng
+            {
+                latitude = currentLocation.Latitude,
+                longitude = currentLocation.Longitude
+            };
+            decodedPath.Insert(0, currentLatLng);
+            Debug.Log($"[Route] Added current location as first point: Lat={currentLatLng.latitude:F6}, Lng={currentLatLng.longitude:F6}");
+            
             SetStatusText($"{decodedPath.Count}個のポイントからなるルートをAR空間に描画します。");
             yield return StartCoroutine(DrawRoute(decodedPath));
 
@@ -405,9 +450,11 @@ public class ARNavigationManager : MonoBehaviour
         int resolvedCount = 0;
 
         // パス上の各ポイントにアンカーを作成（並列処理）
-        foreach (var point in routePath)
+        for (int i = 0; i < routePath.Count; i++)
         {
-            StartCoroutine(ResolveAndAddAnchor(point, totalPoints, () => {
+            int index = i; // ローカル変数にコピー
+            bool isCurrentLocation = (index == 0); // 最初のポイントは現在地
+            StartCoroutine(ResolveAndAddAnchor(routePath[index], totalPoints, isCurrentLocation, () => {
                 resolvedCount++;
                 if (resolvedCount == totalPoints)
                 {
@@ -433,7 +480,7 @@ public class ARNavigationManager : MonoBehaviour
     /// <summary>
     /// 単一のアンカーを非同期で解決して追加します。
     /// </summary>
-    private IEnumerator ResolveAndAddAnchor(LatLng point, int totalCount, System.Action onComplete)
+    private IEnumerator ResolveAndAddAnchor(LatLng point, int totalCount, bool isCurrentLocation, System.Action onComplete)
     {
         // 地形データに基づいてアンカーを解決
         // 高さを地形から1m浮かせる。Y軸を90度回転（参考実装に合わせる）
@@ -444,10 +491,45 @@ public class ARNavigationManager : MonoBehaviour
 
         if (result.TerrainAnchorState == TerrainAnchorState.Success && result.Anchor != null)
         {
-            // アンカーの位置にプレハブをインスタンス化
-            Instantiate(AnchorPrefab, result.Anchor.transform);
+            // 現在地（最初のポイント）のみプレハブを表示
+            if (isCurrentLocation)
+            {
+                if (AnchorPrefab != null)
+                {
+                    GameObject anchorObject = Instantiate(AnchorPrefab, result.Anchor.transform.position, result.Anchor.transform.rotation);
+                    anchorObject.transform.SetParent(result.Anchor.transform, true);
+                    _currentLocationAnchor = result.Anchor;
+                    
+                    // デバッグ: プレハブの詳細情報をログ出力
+                    Debug.Log($"[DrawRoute] Current location anchor created at Lat:{point.latitude:F6}, Lng:{point.longitude:F6}, World Position: {result.Anchor.transform.position}");
+                    Debug.Log($"[Debug] Anchor object active: {anchorObject.activeSelf}, Layer: {anchorObject.layer}, Scale: {anchorObject.transform.localScale}");
+                    
+                    // MeshRendererの確認
+                    var renderers = anchorObject.GetComponentsInChildren<MeshRenderer>();
+                    Debug.Log($"[Debug] MeshRenderers found: {renderers.Length}");
+                    foreach (var renderer in renderers)
+                    {
+                        Debug.Log($"[Debug]   - Renderer enabled: {renderer.enabled}, Material: {renderer.material?.name}, Bounds: {renderer.bounds.size}");
+                    }
+                    
+                    // カメラの設定確認
+                    if (Camera.main != null)
+                    {
+                        Debug.Log($"[Debug] Camera - Near: {Camera.main.nearClipPlane}, Far: {Camera.main.farClipPlane}, CullingMask: {Camera.main.cullingMask}");
+                    }
+                }
+                else
+                {
+                    Debug.LogError("[DrawRoute] AnchorPrefab is null!");
+                }
+            }
+            else
+            {
+                // ルート上のアンカーはプレハブを表示しない（LineRendererのみ）
+                Debug.Log($"[DrawRoute] Route anchor created at Lat:{point.latitude:F6}, Lng:{point.longitude:F6}, World Position: {result.Anchor.transform.position}");
+            }
+            
             _routeAnchors.Add(result.Anchor);
-            Debug.Log($"[DrawRoute] Anchor created at ({point.latitude}, {point.longitude})");
         }
         else
         {
@@ -455,44 +537,6 @@ public class ARNavigationManager : MonoBehaviour
         }
 
         onComplete?.Invoke();
-    }
-
-    /// <summary>
-    /// 現在地にアンカーを設置します。
-    /// </summary>
-    /// <param name="pose">設置する場所のGeospatialPose</param>
-    private IEnumerator PlaceAnchorAtCurrentLocation(GeospatialPose pose)
-    {
-        // 既存の現在地アンカーがあれば削除
-        if (_currentLocationAnchor != null)
-        {
-            Destroy(_currentLocationAnchor.gameObject);
-        }
-        _currentLocationAnchor = null;
-
-        if (AnchorPrefab == null)
-        {
-            Debug.LogError("AnchorPrefabが設定されていません。");
-            yield break;
-        }
-
-        // 地形データに基づいてアンカーを解決
-        // 高さを地形から1m浮かせる。Y軸を90度回転（参考実装に合わせる）
-        Quaternion rotation = Quaternion.Euler(0f, 90f, 0f);
-        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(pose.Latitude, pose.Longitude, 1.0, rotation);
-        yield return promise;
-        var result = promise.Result;
-
-        if (result.TerrainAnchorState == TerrainAnchorState.Success && result.Anchor != null)
-        {
-            _currentLocationAnchor = result.Anchor;
-            Instantiate(AnchorPrefab, _currentLocationAnchor.transform);
-            Debug.Log($"[Anchor] 現在地にアンカーを配置しました (Lat: {pose.Latitude}, Lng: {pose.Longitude}, Alt: {pose.Altitude})");
-        }
-        else
-        {
-            Debug.LogWarning($"[Anchor] 現在地のアンカー解決に失敗しました。 Status: {result.TerrainAnchorState}");
-        }
     }
 
     /// <summary>
@@ -527,7 +571,22 @@ public class ARNavigationManager : MonoBehaviour
             {
                 _lineRenderer.SetPosition(i, _routeAnchors[i].transform.position);
             }
+            
+            // デバッグ: LineRendererの詳細情報
             Debug.Log($"[LineRenderer] Updated with {_routeAnchors.Count} positions.");
+            Debug.Log($"[Debug] LineRenderer - Width: {_lineRenderer.startWidth}, Material: {_lineRenderer.material?.name}, Enabled: {_lineRenderer.enabled}");
+            Debug.Log($"[Debug] LineRenderer - GameObject active: {_lineRenderer.gameObject.activeSelf}, Layer: {_lineRenderer.gameObject.layer}");
+            
+            // 最初と最後のポイントの座標をログ
+            if (_routeAnchors.Count > 1)
+            {
+                Debug.Log($"[Debug] Line start: {_routeAnchors[0].transform.position}, end: {_routeAnchors[_routeAnchors.Count - 1].transform.position}");
+            }
+        }
+        else
+        {
+            if (_lineRenderer == null) Debug.LogError("[LineRenderer] LineRenderer component is null!");
+            if (_routeAnchors == null || _routeAnchors.Count == 0) Debug.LogError("[LineRenderer] No route anchors to draw!");
         }
     }
 }
