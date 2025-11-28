@@ -8,6 +8,7 @@ using Newtonsoft.Json;
 using Google.XR.ARCoreExtensions; // ARCore Extensionsを追加
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
+using Unity.XR.CoreUtils; // XROriginのため
 using TMPro; // TextMeshProの名前空間を追加
 
 public class ARNavigationManager : MonoBehaviour
@@ -60,14 +61,27 @@ public class ARNavigationManager : MonoBehaviour
         if (_currentLocationAnchor != null && Time.frameCount % 300 == 0)
         {
             Debug.Log($"[Debug] Current Location Anchor World Position: {_currentLocationAnchor.transform.position}");
+            
+            // アンカーの親や座標系の確認
+            Debug.Log($"[Debug] Anchor Parent: {(_currentLocationAnchor.transform.parent != null ? _currentLocationAnchor.transform.parent.name : "None")}");
+            Debug.Log($"[Debug] Anchor TrackingState: {_currentLocationAnchor.trackingState}");
+            
             var pose = EarthManager.CameraGeospatialPose;
             Debug.Log($"[Debug] Camera Geospatial Pose - Lat: {pose.Latitude:F6}, Lng: {pose.Longitude:F6}, Tracking: {EarthManager.EarthTrackingState}");
             
+            // カメラの位置と回転
+            var camera = Camera.main;
+            Debug.Log($"[Debug] Camera World Position: {camera.transform.position}, Rotation: {camera.transform.eulerAngles}");
+            Debug.Log($"[Debug] Camera Parent: {(camera.transform.parent != null ? camera.transform.parent.name : "None")}");
+            
             // カメラからの相対位置を計算
-            Vector3 relativePos = _currentLocationAnchor.transform.position - Camera.main.transform.position;
-            Vector3 cameraForward = Camera.main.transform.forward;
+            Vector3 relativePos = _currentLocationAnchor.transform.position - camera.transform.position;
+            Vector3 cameraForward = camera.transform.forward;
             float angle = Vector3.Angle(cameraForward, relativePos);
             Debug.Log($"[Debug] Anchor relative to camera: Distance={relativePos.magnitude:F1}m, Angle={angle:F1}°, Direction={(relativePos.x > 0 ? "Right" : "Left")}/{(relativePos.z > 0 ? "Forward" : "Back")}");
+            
+            // 重要: アンカーが固定されているかの追加確認
+            Debug.Log($"[World Fix Check] Anchor world position should remain constant when camera moves");
         }
         
         // デバッグ: 最初のルートアンカーの視認性チェック（10秒ごと）
@@ -236,6 +250,23 @@ public class ARNavigationManager : MonoBehaviour
         {
             SetStatusText($"Geospatialモードの有効化に失敗しました。状態: {EarthManager.EarthState}");
             Debug.LogError($"[Error] EarthManager is not enabled. State: {EarthManager.EarthState}");
+            
+            // 詳細な診断情報を出力
+            var arCoreExtensionsComponent = FindObjectOfType<ARCoreExtensions>();
+            if (arCoreExtensionsComponent != null && arCoreExtensionsComponent.ARCoreExtensionsConfig != null)
+            {
+                Debug.LogError($"[Diagnostic] Geospatial Mode: {arCoreExtensionsComponent.ARCoreExtensionsConfig.GeospatialMode}");
+                Debug.LogError($"[Diagnostic] Cloud Anchor Mode: {arCoreExtensionsComponent.ARCoreExtensionsConfig.CloudAnchorMode}");
+                Debug.LogError($"[Diagnostic] API Key in config exists: {arCoreExtensionsComponent.ARCoreExtensionsConfig != null}");
+            }
+            else
+            {
+                Debug.LogError("[Diagnostic] ARCoreExtensionsConfig is null!");
+            }
+            
+            // ネットワーク接続確認
+            Debug.LogError($"[Diagnostic] Internet Reachability: {Application.internetReachability}");
+            
             yield break;
         }
 
@@ -313,6 +344,11 @@ public class ARNavigationManager : MonoBehaviour
         string jsonRequestBody = JsonConvert.SerializeObject(requestBody);
         
         SetStatusText("ルートを検索中...\n(APIへリクエスト送信)");
+        
+        // ARSession Originの確認
+        var arSessionOrigin = FindObjectOfType<XROrigin>();
+        Debug.Log($"[AR Debug] XROrigin found: {arSessionOrigin?.name}, Position: {arSessionOrigin?.transform.position}");
+        
         var postRequestTask = GoogleApiHelper.SendPostRequest(url, jsonRequestBody, fieldMask);
         yield return new WaitUntil(() => postRequestTask.IsCompleted);
         string jsonResponse = postRequestTask.Result;
@@ -491,18 +527,38 @@ public class ARNavigationManager : MonoBehaviour
 
         if (result.TerrainAnchorState == TerrainAnchorState.Success && result.Anchor != null)
         {
+            // Geospatial Anchorが正しく地理的位置に固定されていることを確認
+            Debug.Log($"[Anchor Debug] Anchor created - TrackingState: {result.Anchor.trackingState}, Position: {result.Anchor.transform.position}");
+            Debug.Log($"[Anchor Debug] Anchor Parent: {(result.Anchor.transform.parent != null ? result.Anchor.transform.parent.name : "None")}");
+            
+            // アンカーを世界座標系のルートに移動（親子関係を解除）
+            Vector3 worldPosition = result.Anchor.transform.position;
+            Quaternion worldRotation = result.Anchor.transform.rotation;
+            result.Anchor.transform.SetParent(null, true);
+            
+            Debug.Log($"[Anchor Fix] Anchor moved to world root. New Parent: {(result.Anchor.transform.parent != null ? result.Anchor.transform.parent.name : "None")}");
+            Debug.Log($"[Anchor Fix] World Position maintained: {result.Anchor.transform.position}");
+            
             // 現在地（最初のポイント）のみプレハブを表示
             if (isCurrentLocation)
             {
                 if (AnchorPrefab != null)
                 {
-                    GameObject anchorObject = Instantiate(AnchorPrefab, result.Anchor.transform.position, result.Anchor.transform.rotation);
-                    anchorObject.transform.SetParent(result.Anchor.transform, true);
+                    // Anchorの位置と回転をそのまま使用してプレハブを作成
+                    GameObject anchorObject = Instantiate(AnchorPrefab);
+                    
+                    // アンカーを親として設定（worldPositionStaysをfalseにして相対位置を保つ）
+                    anchorObject.transform.SetParent(result.Anchor.transform, false);
+                    
+                    // ローカル位置とローカル回転をリセット（アンカーと同じ位置・回転にする）
+                    anchorObject.transform.localPosition = Vector3.zero;
+                    anchorObject.transform.localRotation = Quaternion.identity;
+                    
                     _currentLocationAnchor = result.Anchor;
                     
                     // デバッグ: プレハブの詳細情報をログ出力
                     Debug.Log($"[DrawRoute] Current location anchor created at Lat:{point.latitude:F6}, Lng:{point.longitude:F6}, World Position: {result.Anchor.transform.position}");
-                    Debug.Log($"[Debug] Anchor object active: {anchorObject.activeSelf}, Layer: {anchorObject.layer}, Scale: {anchorObject.transform.localScale}");
+                    Debug.Log($"[Debug] Anchor object active: {anchorObject.activeSelf}, Layer: {anchorObject.layer}, Local Scale: {anchorObject.transform.localScale}");
                     
                     // MeshRendererの確認
                     var renderers = anchorObject.GetComponentsInChildren<MeshRenderer>();
