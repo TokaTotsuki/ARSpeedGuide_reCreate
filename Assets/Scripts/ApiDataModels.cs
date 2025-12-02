@@ -94,7 +94,8 @@ public class NewRouteResponse
 [Serializable]
 public class NewRoute
 {
-    public Polyline polyline;
+    public Polyline polyline;    public int distanceMeters;
+    public string duration;
 }
 
 [Serializable]

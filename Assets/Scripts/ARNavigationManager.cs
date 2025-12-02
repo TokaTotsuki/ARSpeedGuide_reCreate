@@ -23,7 +23,11 @@ public class ARNavigationManager : MonoBehaviour
     [Header("UI Elements")]
     public TMP_InputField DestinationInputField; // TMP_InputFieldに変更
     public Button NavigateButton;
+    public Button StartMovementButton; // 移動開始ボタン
+    public Button StopMovementButton; // 移動停止ボタン
+    public TMP_InputField SpeedInputField; // 移動速度入力フィールド
     public TMP_Text StatusText; // TMP_Textに変更
+    public TMP_Text RouteInfoText; // ルート情報表示用
 
     // 検索結果を保持する変数
     private NewPlace _foundPlace;
@@ -31,10 +35,26 @@ public class ARNavigationManager : MonoBehaviour
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
     private LineRenderer _lineRenderer; // LineRendererコンポーネント
 
+    // 移動システム関連
+    private List<Vector3> _routePoints = new List<Vector3>(); // ルートのワールド座標ポイント
+    private bool _isMoving = false; // 移動中フラグ
+    private float _currentRouteProgress = 0f; // ルート進行度 (0.0-1.0)
+    private float _moveSpeed = 1.0f; // 移動速度 (m/s)
+    private int _routeDistanceMeters = 0; // ルート総距離
+    private string _routeDuration = ""; // 推定移動時間
+    private GameObject _movingPrefab; // 移動中のプレハブオブジェクト
+
     private void Start()
     {
         // ボタンにクリックイベントを登録
         NavigateButton.onClick.AddListener(OnNavigateButtonClick);
+        StartMovementButton.onClick.AddListener(OnStartMovementClick);
+        StopMovementButton.onClick.AddListener(OnStopMovementClick);
+
+        // 初期UI状態設定
+        StartMovementButton.interactable = false;
+        StopMovementButton.interactable = false;
+        SpeedInputField.text = "1.0"; // デフォルト速度
 
         // LineRendererの初期化
         if (LineObject != null)
@@ -56,6 +76,12 @@ public class ARNavigationManager : MonoBehaviour
     {
         // ルートアンカーがあれば、毎フレームLineRendererを更新
         UpdateLineRenderer();
+        
+        // 移動システムの更新
+        if (_isMoving && _movingPrefab != null && _routePoints.Count > 1)
+        {
+            UpdateMovement();
+        }
         
         // デバッグ: 現在地アンカーの位置を定期的にログ出力（5秒ごと）
         if (_currentLocationAnchor != null && Time.frameCount % 300 == 0)
@@ -332,7 +358,7 @@ public class ARNavigationManager : MonoBehaviour
         yield return new WaitForSeconds(1.0f); // ユーザーがメッセージを読めるように少し待機
 
         const string url = "https://routes.googleapis.com/directions/v2:computeRoutes";
-        const string fieldMask = "routes.polyline.encodedPolyline";
+        const string fieldMask = "routes.polyline.encodedPolyline,routes.distanceMeters,routes.duration";
 
         // リクエストボディの作成
         var requestBody = new
@@ -373,8 +399,22 @@ public class ARNavigationManager : MonoBehaviour
 
         if (routeResponse?.routes != null && routeResponse.routes.Count > 0)
         {
-            var encodedPolyline = routeResponse.routes[0].polyline.encodedPolyline;
-            SetStatusText($"ルートを発見！ ポリラインの先頭: {encodedPolyline.Substring(0, 30)}...");
+            var route = routeResponse.routes[0];
+            var encodedPolyline = route.polyline.encodedPolyline;
+            
+            // ルート情報を取得
+            _routeDistanceMeters = route.distanceMeters;
+            _routeDuration = route.duration;
+            
+            // 推定速度を計算（APIから移動時間を取得した場合）
+            float apiEstimatedSpeed = CalculateSpeedFromDuration(_routeDistanceMeters, _routeDuration);
+            _moveSpeed = apiEstimatedSpeed > 0 ? apiEstimatedSpeed : 1.0f; // フォールバック
+            
+            // UI更新
+            UpdateRouteInfo();
+            SpeedInputField.text = _moveSpeed.ToString("F1");
+            
+            SetStatusText($"ルートを発見！ 距離: {_routeDistanceMeters}m, 時間: {_routeDuration}");
 
             // ポリラインをデコードしてARアンカーを設置
             List<LatLng> decodedPath = DecodePolyline(encodedPolyline);
@@ -393,6 +433,7 @@ public class ARNavigationManager : MonoBehaviour
             yield return StartCoroutine(DrawRoute(decodedPath));
 
             Debug.Log($"[Route Success] Encoded Polyline: {encodedPolyline}");
+            Debug.Log($"[Route Info] Distance: {_routeDistanceMeters}m, Duration: {_routeDuration}, Speed: {_moveSpeed:F2}m/s");
         }
         else
         {
@@ -475,6 +516,7 @@ public class ARNavigationManager : MonoBehaviour
             Destroy(anchor.gameObject);
         }
         _routeAnchors.Clear();
+        _routePoints.Clear(); // ルートポイントもクリア
 
         // LineRendererをリセット
         if (_lineRenderer != null)
@@ -501,6 +543,10 @@ public class ARNavigationManager : MonoBehaviour
                     {
                         SetStatusText($"{successCount}個のアンカーをAR空間に配置しました。");
                         Debug.Log($"[DrawRoute] Successfully created {successCount} anchors.");
+                        
+                        // 移動システムのUI状態を更新
+                        StartMovementButton.interactable = true;
+                        Debug.Log($"[Movement System] Route ready with {_routePoints.Count} points for movement");
                     }
                     else
                     {
@@ -538,6 +584,9 @@ public class ARNavigationManager : MonoBehaviour
             
             Debug.Log($"[Anchor Fix] Anchor moved to world root. New Parent: {(result.Anchor.transform.parent != null ? result.Anchor.transform.parent.name : "None")}");
             Debug.Log($"[Anchor Fix] World Position maintained: {result.Anchor.transform.position}");
+            
+            // ワールド座標をルートポイントに追加
+            _routePoints.Add(result.Anchor.transform.position);
             
             // 現在地（最初のポイント）のみプレハブを表示
             if (isCurrentLocation)
@@ -644,5 +693,202 @@ public class ARNavigationManager : MonoBehaviour
             if (_lineRenderer == null) Debug.LogError("[LineRenderer] LineRenderer component is null!");
             if (_routeAnchors == null || _routeAnchors.Count == 0) Debug.LogError("[LineRenderer] No route anchors to draw!");
         }
+    }
+
+    // ========================================
+    // 移動システム関連メソッド
+    // ========================================
+    
+    /// <summary>
+    /// API時間から速度を計算
+    /// </summary>
+    private float CalculateSpeedFromDuration(int distanceMeters, string duration)
+    {
+        if (string.IsNullOrEmpty(duration) || distanceMeters <= 0) return 0f;
+        
+        // 簡単な例: "300s" のような形式を想定
+        if (duration.EndsWith("s"))
+        {
+            string seconds = duration.Substring(0, duration.Length - 1);
+            if (float.TryParse(seconds, out float durationSeconds) && durationSeconds > 0)
+            {
+                return distanceMeters / durationSeconds; // m/s
+            }
+        }
+        return 0f;
+    }
+    
+    /// <summary>
+    /// ルート情報UIの更新
+    /// </summary>
+    private void UpdateRouteInfo()
+    {
+        if (RouteInfoText != null)
+        {
+            float distanceKm = _routeDistanceMeters / 1000f;
+            RouteInfoText.text = $"距離: {distanceKm:F2}km\n時間: {_routeDuration}\n速度: {_moveSpeed:F1}m/s";
+        }
+    }
+    
+    /// <summary>
+    /// 移動開始ボタンクリック
+    /// </summary>
+    private void OnStartMovementClick()
+    {
+        if (_routeAnchors == null || _routeAnchors.Count < 2)
+        {
+            SetStatusText("移動用のルートが準備されていません。");
+            return;
+        }
+        
+        // 入力フィールドから速度を取得
+        if (float.TryParse(SpeedInputField.text, out float inputSpeed) && inputSpeed > 0)
+        {
+            _moveSpeed = inputSpeed;
+        }
+        
+        _isMoving = true;
+        _currentRouteProgress = 0f;
+        
+        // 移動用プレハブを最初のアンカー位置に作成
+        if (_routeAnchors.Count > 0 && AnchorPrefab != null)
+        {
+            if (_movingPrefab != null) Destroy(_movingPrefab);
+            
+            // 最初のアンカー（現在地）の位置に配置
+            Vector3 startPosition = _routeAnchors[0].transform.position;
+            _movingPrefab = Instantiate(AnchorPrefab, startPosition, Quaternion.identity);
+            _movingPrefab.name = "MovingPrefab";
+            
+            // 元の現在地アンカーのプレハブを非表示
+            var originalPrefab = _currentLocationAnchor.transform.GetComponentInChildren<MeshRenderer>();
+            if (originalPrefab != null) originalPrefab.enabled = false;
+            
+            Debug.Log($"[Movement] Moving prefab created at start position: {startPosition}");
+        }
+        
+        StartMovementButton.interactable = false;
+        StopMovementButton.interactable = true;
+        SetStatusText($"移動開始！速度: {_moveSpeed:F1}m/s");
+        
+        Debug.Log($"[Movement] Started movement with speed {_moveSpeed:F1}m/s, Route has {_routeAnchors.Count} anchors");
+    }
+    
+    /// <summary>
+    /// 移動停止ボタンクリック
+    /// </summary>
+    private void OnStopMovementClick()
+    {
+        _isMoving = false;
+        
+        // 移動用プレハブを削除
+        if (_movingPrefab != null)
+        {
+            Destroy(_movingPrefab);
+            _movingPrefab = null;
+        }
+        
+        // 元のプレハブを再表示
+        if (_currentLocationAnchor != null)
+        {
+            var originalPrefab = _currentLocationAnchor.transform.GetComponentInChildren<MeshRenderer>();
+            if (originalPrefab != null) originalPrefab.enabled = true;
+        }
+        
+        StartMovementButton.interactable = true;
+        StopMovementButton.interactable = false;
+        SetStatusText("移動を停止しました。");
+        
+        Debug.Log("[Movement] Movement stopped");
+    }
+    
+    /// <summary>
+    /// 移動システムの毎フレーム更新
+    /// </summary>
+    private void UpdateMovement()
+    {
+        if (_routeAnchors == null || _routeAnchors.Count < 2) return;
+        
+        // LineRendererと同じアンカー座標を使用してルート計算
+        List<Vector3> currentRoutePoints = new List<Vector3>();
+        for (int i = 0; i < _routeAnchors.Count; i++)
+        {
+            currentRoutePoints.Add(_routeAnchors[i].transform.position);
+        }
+        
+        // 総ルート距離を計算
+        float totalDistance = 0f;
+        for (int i = 0; i < currentRoutePoints.Count - 1; i++)
+        {
+            totalDistance += Vector3.Distance(currentRoutePoints[i], currentRoutePoints[i + 1]);
+        }
+        
+        // 移動速度に基づいて進行度を更新
+        float distancePerSecond = _moveSpeed;
+        float progressPerSecond = distancePerSecond / totalDistance;
+        _currentRouteProgress += progressPerSecond * Time.deltaTime;
+        
+        // 進行度が100%に達したら移動完了
+        if (_currentRouteProgress >= 1.0f)
+        {
+            _currentRouteProgress = 1.0f;
+            _movingPrefab.transform.position = currentRoutePoints[currentRoutePoints.Count - 1];
+            OnStopMovementClick(); // 自動停止
+            SetStatusText("目的地に到着しました！");
+            return;
+        }
+        
+        // 現在の位置を計算（LineRendererと同じ座標系を使用）
+        Vector3 currentPosition = GetPositionOnRoute(_currentRouteProgress, currentRoutePoints);
+        _movingPrefab.transform.position = currentPosition;
+        
+        // 進行度情報をUI更新（10フレームごと）
+        if (Time.frameCount % 10 == 0)
+        {
+            float progressPercent = _currentRouteProgress * 100f;
+            SetStatusText($"移動中... {progressPercent:F0}%");
+        }
+    }
+    
+    /// <summary>
+    /// ルート上の指定進行度(0-1)での位置を取得
+    /// </summary>
+    private Vector3 GetPositionOnRoute(float progress, List<Vector3> routePoints)
+    {
+        if (routePoints.Count < 2) return Vector3.zero;
+        
+        progress = Mathf.Clamp01(progress);
+        
+        // 総距離を計算
+        float totalDistance = 0f;
+        List<float> segmentDistances = new List<float>();
+        for (int i = 0; i < routePoints.Count - 1; i++)
+        {
+            float segmentDistance = Vector3.Distance(routePoints[i], routePoints[i + 1]);
+            segmentDistances.Add(segmentDistance);
+            totalDistance += segmentDistance;
+        }
+        
+        // 目標距離を計算
+        float targetDistance = totalDistance * progress;
+        
+        // どのセグメント上にいるかを特定
+        float accumulatedDistance = 0f;
+        for (int i = 0; i < segmentDistances.Count; i++)
+        {
+            float nextAccumulatedDistance = accumulatedDistance + segmentDistances[i];
+            
+            if (targetDistance <= nextAccumulatedDistance)
+            {
+                // このセグメント内での進行度を計算
+                float segmentProgress = (targetDistance - accumulatedDistance) / segmentDistances[i];
+                return Vector3.Lerp(routePoints[i], routePoints[i + 1], segmentProgress);
+            }
+            
+            accumulatedDistance = nextAccumulatedDistance;
+        }
+        
+        // 最後のポイントを返す
+        return routePoints[routePoints.Count - 1];
     }
 }
