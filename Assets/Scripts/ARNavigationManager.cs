@@ -54,7 +54,7 @@ public class ARNavigationManager : MonoBehaviour
         // 初期UI状態設定
         StartMovementButton.interactable = false;
         StopMovementButton.interactable = false;
-        SpeedInputField.text = "1.0"; // デフォルト速度
+        SpeedInputField.text = "1.0 m/s"; // デフォルト速度
 
         // LineRendererの初期化
         if (LineObject != null)
@@ -412,7 +412,7 @@ public class ARNavigationManager : MonoBehaviour
             
             // UI更新
             UpdateRouteInfo();
-            SpeedInputField.text = _moveSpeed.ToString("F1");
+            SpeedInputField.text = $"{_moveSpeed:F1} m/s";
             
             SetStatusText($"ルートを発見！ 距離: {_routeDistanceMeters}m, 時間: {_routeDuration}");
 
@@ -605,6 +605,19 @@ public class ARNavigationManager : MonoBehaviour
                     
                     _currentLocationAnchor = result.Anchor;
                     
+                    // 現在地から次のポイントへの方向を向くように回転
+                    if (_routeAnchors != null && _routeAnchors.Count > 1)
+                    {
+                        Vector3 currentPos = result.Anchor.transform.position;
+                        Vector3 nextPos = _routeAnchors[1].transform.position;
+                        Vector3 direction = nextPos - currentPos;
+                        if (direction.sqrMagnitude > 0.001f)
+                        {
+                            Quaternion targetRotation = Quaternion.LookRotation(direction);
+                            result.Anchor.transform.rotation = targetRotation;
+                        }
+                    }
+                    
                     // デバッグ: プレハブの詳細情報をログ出力
                     Debug.Log($"[DrawRoute] Current location anchor created at Lat:{point.latitude:F6}, Lng:{point.longitude:F6}, World Position: {result.Anchor.transform.position}");
                     Debug.Log($"[Debug] Anchor object active: {anchorObject.activeSelf}, Layer: {anchorObject.layer}, Local Scale: {anchorObject.transform.localScale}");
@@ -741,8 +754,9 @@ public class ARNavigationManager : MonoBehaviour
             return;
         }
         
-        // 入力フィールドから速度を取得
-        if (float.TryParse(SpeedInputField.text, out float inputSpeed) && inputSpeed > 0)
+        // 入力フィールドから速度を取得（単位を除去してからパース）
+        string speedText = SpeedInputField.text.Replace(" m/s", "").Replace("m/s", "").Trim();
+        if (float.TryParse(speedText, out float inputSpeed) && inputSpeed > 0)
         {
             _moveSpeed = inputSpeed;
         }
@@ -760,9 +774,11 @@ public class ARNavigationManager : MonoBehaviour
             _movingPrefab = Instantiate(AnchorPrefab, startPosition, Quaternion.identity);
             _movingPrefab.name = "MovingPrefab";
             
-            // 元の現在地アンカーのプレハブを非表示
-            var originalPrefab = _currentLocationAnchor.transform.GetComponentInChildren<MeshRenderer>();
-            if (originalPrefab != null) originalPrefab.enabled = false;
+            // 元の現在地アンカーのプレハブを非表示（オブジェクト全体を無効化）
+            if (_currentLocationAnchor != null)
+            {
+                _currentLocationAnchor.gameObject.SetActive(false);
+            }
             
             Debug.Log($"[Movement] Moving prefab created at start position: {startPosition}");
         }
@@ -791,8 +807,7 @@ public class ARNavigationManager : MonoBehaviour
         // 元のプレハブを再表示
         if (_currentLocationAnchor != null)
         {
-            var originalPrefab = _currentLocationAnchor.transform.GetComponentInChildren<MeshRenderer>();
-            if (originalPrefab != null) originalPrefab.enabled = true;
+            _currentLocationAnchor.gameObject.SetActive(true);
         }
         
         StartMovementButton.interactable = true;
@@ -839,8 +854,17 @@ public class ARNavigationManager : MonoBehaviour
         }
         
         // 現在の位置を計算（LineRendererと同じ座標系を使用）
+        Vector3 previousPosition = _movingPrefab.transform.position;
         Vector3 currentPosition = GetPositionOnRoute(_currentRouteProgress, currentRoutePoints);
         _movingPrefab.transform.position = currentPosition;
+        
+        // 進行方向を向くように回転
+        Vector3 direction = currentPosition - previousPosition;
+        if (direction.sqrMagnitude > 0.001f) // 移動距離が十分にある場合のみ回転
+        {
+            Quaternion targetRotation = Quaternion.LookRotation(direction);
+            _movingPrefab.transform.rotation = Quaternion.Slerp(_movingPrefab.transform.rotation, targetRotation, Time.deltaTime * 10f);
+        }
         
         // 進行度情報をUI更新（10フレームごと）
         if (Time.frameCount % 10 == 0)
