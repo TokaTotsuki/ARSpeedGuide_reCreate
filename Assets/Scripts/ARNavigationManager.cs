@@ -11,6 +11,15 @@ using UnityEngine.XR.ARSubsystems;
 using Unity.XR.CoreUtils; // XROriginのため
 using TMPro; // TextMeshProの名前空間を追加
 
+/// <summary>
+/// ナビゲーションモード
+/// </summary>
+public enum NavigationMode
+{
+    Guide,      // 知らない町の道案内モード（速度維持、到着時刻遅延）
+    OnTime      // 遅刻しないモード（到着時刻維持、速度調整）
+}
+
 public class ARNavigationManager : MonoBehaviour
 {
     [Header("AR Components")]
@@ -28,10 +37,17 @@ public class ARNavigationManager : MonoBehaviour
     public TMP_InputField SpeedInputField; // 移動速度入力フィールド
     public TMP_Text StatusText; // TMP_Textに変更
     public TMP_Text RouteInfoText; // ルート情報表示用
+    public TMP_Dropdown ModeDropdown; // ナビゲーションモード選択用
+    
+    [Header("Navigation Settings")]
+    public float MaxDistanceFromUser = 10.0f; // ユーザーから離れすぎと判断する距離（メートル）
+    public float MinDistanceFromUser = 2.0f; // ユーザーに追い越されそうと判断する距離（メートル）
+    public float SpeedBoostMultiplier = 1.5f; // 追い越され防止時の速度倍率
 
     // 検索結果を保持する変数
     private NewPlace _foundPlace;
     private ARGeospatialAnchor _currentLocationAnchor; // 現在地を示すアンカーを保持する変数
+    private GameObject _currentLocationCharacter; // 現在地に配置された初期キャラクターオブジェクト
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
     private LineRenderer _lineRenderer; // LineRendererコンポーネント
 
@@ -43,6 +59,16 @@ public class ARNavigationManager : MonoBehaviour
     private int _routeDistanceMeters = 0; // ルート総距離
     private string _routeDuration = ""; // 推定移動時間
     private GameObject _movingPrefab; // 移動中のプレハブオブジェクト
+    private Animator _movingAnimator; // 移動用プレハブのAnimator（任意）
+    
+    // ナビゲーションモード関連
+    private NavigationMode _currentMode = NavigationMode.Guide; // 現在のモード
+    private bool _isPaused = false; // 一時停止中フラグ
+    private float _baseSpeed = 1.0f; // 基本移動速度（モード切替時の基準）
+    private System.DateTime _plannedArrivalTime; // 予定到着時刻（OnTimeモード用）
+    private int _pausedTimeSeconds = 0; // 一時停止の累積時間（秒）
+    private float _pauseStartTime = 0f; // 一時停止開始時のTime.time
+    
 
     private void Start()
     {
@@ -55,6 +81,15 @@ public class ARNavigationManager : MonoBehaviour
         StartMovementButton.interactable = false;
         StopMovementButton.interactable = false;
         SpeedInputField.text = "1.0 m/s"; // デフォルト速度
+        
+        // モード選択UIの初期化
+        if (ModeDropdown != null)
+        {
+            ModeDropdown.ClearOptions();
+            ModeDropdown.AddOptions(new System.Collections.Generic.List<string> { "道案内モード", "時間厳守モード" });
+            ModeDropdown.value = 0; // デフォルトはGuideモード
+            ModeDropdown.onValueChanged.AddListener(OnModeChanged);
+        }
 
         // LineRendererの初期化
         if (LineObject != null)
@@ -565,9 +600,9 @@ public class ARNavigationManager : MonoBehaviour
     private IEnumerator ResolveAndAddAnchor(LatLng point, int totalCount, bool isCurrentLocation, System.Action onComplete)
     {
         // 地形データに基づいてアンカーを解決
-        // 高さを地形から1m浮かせる。Y軸を90度回転（参考実装に合わせる）
+        // 高さを地形から0.2m浮かせる（ルートラインの高さ）。Y軸を90度回転（参考実装に合わせる）
         Quaternion rotation = Quaternion.Euler(0f, 90f, 0f);
-        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 1.0, rotation);
+        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 0.2, rotation);
         yield return promise;
         var result = promise.Result;
 
@@ -592,18 +627,19 @@ public class ARNavigationManager : MonoBehaviour
             if (isCurrentLocation)
             {
                 if (AnchorPrefab != null)
-                {
-                    // Anchorの位置と回転をそのまま使用してプレハブを作成
-                    GameObject anchorObject = Instantiate(AnchorPrefab);
-                    
-                    // アンカーを親として設定（worldPositionStaysをfalseにして相対位置を保つ）
-                    anchorObject.transform.SetParent(result.Anchor.transform, false);
-                    
-                    // ローカル位置とローカル回転をリセット（アンカーと同じ位置・回転にする）
+                    {
+                        // Anchorの位置と回転をそのまま使用してプレハブを作成
+                        GameObject anchorObject = Instantiate(AnchorPrefab);
+                        
+                        Debug.Log($"[DrawRoute] Creating initial character - AnchorPrefab: {AnchorPrefab.name}, Active: {anchorObject.activeSelf}");
+                        
+                        // アンカーを親として設定（worldPositionStaysをfalseにして相対位置を保つ）
+                        anchorObject.transform.SetParent(result.Anchor.transform, false);                    // ローカル位置とローカル回転をリセット（アンカーと同じ位置・回転にする）
                     anchorObject.transform.localPosition = Vector3.zero;
                     anchorObject.transform.localRotation = Quaternion.identity;
                     
                     _currentLocationAnchor = result.Anchor;
+                    _currentLocationCharacter = anchorObject; // 初期キャラクターオブジェクトを保存
                     
                     // 現在地から次のポイントへの方向を向くように回転
                     if (_routeAnchors != null && _routeAnchors.Count > 1)
@@ -732,6 +768,95 @@ public class ARNavigationManager : MonoBehaviour
     }
     
     /// <summary>
+    /// duration文字列から秒数を抽出
+    /// </summary>
+    private int ParseDurationToSeconds(string duration)
+    {
+        if (string.IsNullOrEmpty(duration)) return 0;
+        
+        // "300s" のような形式をパース
+        if (duration.EndsWith("s"))
+        {
+            string seconds = duration.Substring(0, duration.Length - 1);
+            if (int.TryParse(seconds, out int durationSeconds))
+            {
+                return durationSeconds;
+            }
+        }
+        return 0;
+    }
+    
+    /// <summary>
+    /// ユーザー（カメラ）とキャラクターの水平距離を取得
+    /// </summary>
+    private float GetDistanceFromUser()
+    {
+        if (_movingPrefab == null || Camera.main == null) return 0f;
+        
+        // Y軸（高さ）を無視した水平距離を計算
+        Vector3 userPos = Camera.main.transform.position;
+        Vector3 characterPos = _movingPrefab.transform.position;
+        
+        userPos.y = 0;
+        characterPos.y = 0;
+        
+        return Vector3.Distance(userPos, characterPos);
+    }
+    
+    /// <summary>
+    /// モード変更時のハンドラー
+    /// </summary>
+    private void OnModeChanged(int modeIndex)
+    {
+        _currentMode = (NavigationMode)modeIndex;
+        Debug.Log($"[Navigation] Mode changed to: {_currentMode}");
+        
+        // OnTimeモードに切り替え時、予定到着時刻を設定
+        if (_currentMode == NavigationMode.OnTime && _isMoving)
+        {
+            int remainingSeconds = ParseDurationToSeconds(_routeDuration) - _pausedTimeSeconds;
+            _plannedArrivalTime = System.DateTime.Now.AddSeconds(remainingSeconds);
+            Debug.Log($"[Navigation] Planned arrival time set to: {_plannedArrivalTime:HH:mm}");
+        }
+    }
+    
+    /// <summary>
+    /// OnTimeモード用：到着時刻を維持するための速度を再計算
+    /// </summary>
+    private void RecalculateSpeedForOnTimeMode()
+    {
+        if (_routeAnchors == null || _routeAnchors.Count < 2) return;
+        
+        // 残り距離を計算
+        List<Vector3> currentRoutePoints = new List<Vector3>();
+        for (int i = 0; i < _routeAnchors.Count; i++)
+        {
+            currentRoutePoints.Add(_routeAnchors[i].transform.position);
+        }
+        
+        float totalDistance = 0f;
+        for (int i = 0; i < currentRoutePoints.Count - 1; i++)
+        {
+            totalDistance += Vector3.Distance(currentRoutePoints[i], currentRoutePoints[i + 1]);
+        }
+        
+        float remainingDistance = totalDistance * (1.0f - _currentRouteProgress);
+        
+        // 予定到着時刻までの残り時間
+        float remainingSeconds = (float)(_plannedArrivalTime - System.DateTime.Now).TotalSeconds;
+        
+        if (remainingSeconds > 0)
+        {
+            // 必要な速度 = 残り距離 / 残り時間
+            float requiredSpeed = remainingDistance / remainingSeconds;
+            _moveSpeed = Mathf.Max(requiredSpeed, _baseSpeed); // 最低でも基本速度は維持
+            _baseSpeed = _moveSpeed; // 基本速度を更新
+            
+            Debug.Log($"[Navigation] Speed recalculated - Remaining: {remainingDistance:F0}m in {remainingSeconds:F0}s, New speed: {_moveSpeed:F1}m/s");
+        }
+    }
+    
+    /// <summary>
     /// ルート情報UIの更新
     /// </summary>
     private void UpdateRouteInfo()
@@ -739,7 +864,38 @@ public class ARNavigationManager : MonoBehaviour
         if (RouteInfoText != null)
         {
             float distanceKm = _routeDistanceMeters / 1000f;
-            RouteInfoText.text = $"距離: {distanceKm:F2}km\n時間: {_routeDuration}\n速度: {_moveSpeed:F1}m/s";
+            
+            // モード別の到着予定時刻を計算
+            int durationSeconds = ParseDurationToSeconds(_routeDuration);
+            System.DateTime estimatedArrival;
+            
+            if (_currentMode == NavigationMode.OnTime && _isMoving)
+            {
+                // OnTimeモード：予定到着時刻を維持
+                estimatedArrival = _plannedArrivalTime;
+            }
+            else
+            {
+                // Guideモード：一時停止時間を考慮して到着時刻を遅らせる
+                estimatedArrival = System.DateTime.Now.AddSeconds(durationSeconds + _pausedTimeSeconds);
+            }
+            
+            string arrivalTime = estimatedArrival.ToString("HH:mm");
+            
+            // 移動時間を分単位で表示（見やすく）
+            int totalSeconds = durationSeconds + _pausedTimeSeconds;
+            int minutes = totalSeconds / 60;
+            int seconds = totalSeconds % 60;
+            string durationDisplay = minutes > 0 ? $"{minutes}分{seconds}秒" : $"{seconds}秒";
+            
+            // モード表示
+            string modeText = _currentMode == NavigationMode.Guide ? "道案内" : "時間厳守";
+            
+            RouteInfoText.text = $"モード: {modeText}\n" +
+                                 $"距離: {distanceKm:F2}km\n" +
+                                 $"時間: {durationDisplay}\n" +
+                                 $"到着予定: {arrivalTime}\n" +
+                                 $"速度: {_moveSpeed:F1}m/s";
         }
     }
     
@@ -759,10 +915,17 @@ public class ARNavigationManager : MonoBehaviour
         if (float.TryParse(speedText, out float inputSpeed) && inputSpeed > 0)
         {
             _moveSpeed = inputSpeed;
+            _baseSpeed = inputSpeed; // 基本速度として保存
         }
         
         _isMoving = true;
         _currentRouteProgress = 0f;
+        _isPaused = false; // 一時停止フラグをリセット
+        _pausedTimeSeconds = 0; // 累積停止時間をリセット
+        
+        // 予定到着時刻を設定（OnTimeモード用）
+        int durationSeconds = ParseDurationToSeconds(_routeDuration);
+        _plannedArrivalTime = System.DateTime.Now.AddSeconds(durationSeconds);
         
         // 移動用プレハブを最初のアンカー位置に作成
         if (_routeAnchors.Count > 0 && AnchorPrefab != null)
@@ -774,10 +937,41 @@ public class ARNavigationManager : MonoBehaviour
             _movingPrefab = Instantiate(AnchorPrefab, startPosition, Quaternion.identity);
             _movingPrefab.name = "MovingPrefab";
             
-            // 元の現在地アンカーのプレハブを非表示（オブジェクト全体を無効化）
-            if (_currentLocationAnchor != null)
+            Debug.Log($"[Movement] MovingPrefab created - Active: {_movingPrefab.activeSelf}, Position: {_movingPrefab.transform.position}");
+            
+            // MeshRendererの確認
+            var renderers = _movingPrefab.GetComponentsInChildren<MeshRenderer>();
+            Debug.Log($"[Movement] MeshRenderers found: {renderers.Length}");
+            foreach (var renderer in renderers)
             {
-                _currentLocationAnchor.gameObject.SetActive(false);
+                Debug.Log($"[Movement]   - Renderer: {renderer.gameObject.name}, Enabled: {renderer.enabled}, Active: {renderer.gameObject.activeSelf}");
+            }
+
+            // Animator取得（子階層も検索）
+            _movingAnimator = _movingPrefab.GetComponentInChildren<Animator>();
+            if (_movingAnimator != null)
+            {
+                if (_movingAnimator.runtimeAnimatorController == null)
+                {
+                    Debug.LogWarning("[Movement] Animator found but Controller is missing");
+                }
+                else
+                {
+                    // パラメータ IsWalking が存在する前提でON
+                    _movingAnimator.SetBool("IsWalking", true);
+                    Debug.Log("[Movement] Animator controller active, IsWalking=true");
+                }
+            }
+            else
+            {
+                Debug.LogWarning("[Movement] Animator not found on moving prefab");
+            }
+            
+            // 元の現在地キャラクターを非表示（分身を防ぐ）
+            if (_currentLocationCharacter != null)
+            {
+                _currentLocationCharacter.SetActive(false);
+                Debug.Log("[Movement] Initial character hidden to prevent duplication");
             }
             
             Debug.Log($"[Movement] Moving prefab created at start position: {startPosition}");
@@ -797,17 +991,25 @@ public class ARNavigationManager : MonoBehaviour
     {
         _isMoving = false;
         
+        // アニメーション停止
+        if (_movingAnimator != null)
+        {
+            _movingAnimator.SetBool("IsWalking", false);
+        }
+
         // 移動用プレハブを削除
         if (_movingPrefab != null)
         {
             Destroy(_movingPrefab);
             _movingPrefab = null;
+            _movingAnimator = null;
         }
         
-        // 元のプレハブを再表示
-        if (_currentLocationAnchor != null)
+        // 元のキャラクターを再表示
+        if (_currentLocationCharacter != null)
         {
-            _currentLocationAnchor.gameObject.SetActive(true);
+            _currentLocationCharacter.SetActive(true);
+            Debug.Log("[Movement] Initial character restored");
         }
         
         StartMovementButton.interactable = true;
@@ -823,6 +1025,80 @@ public class ARNavigationManager : MonoBehaviour
     private void UpdateMovement()
     {
         if (_routeAnchors == null || _routeAnchors.Count < 2) return;
+        
+        // ユーザーとキャラクターの距離を監視
+        float distanceFromUser = GetDistanceFromUser();
+        
+        // 離れすぎている場合：一時停止
+        if (distanceFromUser > MaxDistanceFromUser)
+        {
+            if (!_isPaused)
+            {
+                _isPaused = true;
+                _pauseStartTime = Time.time; // 一時停止開始時刻を記録
+                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+                {
+                    _movingAnimator.SetBool("IsWalking", false);
+                }
+                Debug.Log($"[Navigation] Character paused - User too far: {distanceFromUser:F1}m");
+            }
+            return; // 一時停止中は移動処理をスキップ
+        }
+        // 追い越されそうな場合：速度UP
+        else if (distanceFromUser < MinDistanceFromUser)
+        {
+            if (_isPaused)
+            {
+                _isPaused = false;
+                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+                {
+                    _movingAnimator.SetBool("IsWalking", true);
+                }
+                Debug.Log($"[Navigation] Character resumed from pause");
+            }
+            // 速度を一時的にブースト
+            float boostedSpeed = _baseSpeed * SpeedBoostMultiplier;
+            _moveSpeed = boostedSpeed;
+            
+            // デバッグログ（5秒ごと）
+            if (Time.frameCount % 300 == 0)
+            {
+                Debug.Log($"[Navigation] Speed boost active - User close: {distanceFromUser:F1}m, Speed: {_moveSpeed:F1}m/s");
+            }
+        }
+        // 適切な距離：通常速度
+        else
+        {
+            if (_isPaused)
+            {
+                // 一時停止時間を累積
+                float pauseDuration = Time.time - _pauseStartTime;
+                _pausedTimeSeconds += Mathf.RoundToInt(pauseDuration);
+                
+                _isPaused = false;
+                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+                {
+                    _movingAnimator.SetBool("IsWalking", true);
+                }
+                
+                // OnTimeモードの場合、到着時刻を維持するために速度を再計算
+                if (_currentMode == NavigationMode.OnTime)
+                {
+                    RecalculateSpeedForOnTimeMode();
+                    Debug.Log($"[Navigation] Character resumed - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
+                }
+                else
+                {
+                    Debug.Log($"[Navigation] Character resumed from pause");
+                }
+            }
+            
+            // Guideモードでは基本速度を維持、OnTimeモードでは再計算された速度を使用
+            if (_currentMode == NavigationMode.Guide)
+            {
+                _moveSpeed = _baseSpeed; // 通常速度に戻す
+            }
+        }
         
         // LineRendererと同じアンカー座標を使用してルート計算
         List<Vector3> currentRoutePoints = new List<Vector3>();
@@ -848,6 +1124,7 @@ public class ARNavigationManager : MonoBehaviour
         {
             _currentRouteProgress = 1.0f;
             _movingPrefab.transform.position = currentRoutePoints[currentRoutePoints.Count - 1];
+            
             OnStopMovementClick(); // 自動停止
             SetStatusText("目的地に到着しました！");
             return;
