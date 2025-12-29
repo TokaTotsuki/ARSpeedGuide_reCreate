@@ -20,6 +20,16 @@ public enum NavigationMode
     OnTime      // 遅刻しないモード（到着時刻維持、速度調整）
 }
 
+/// <summary>
+/// 最後に変更された入力フィールド
+/// </summary>
+public enum LastManualInput
+{
+    None,       // まだ変更なし
+    Speed,      // 速度が最後に変更された
+    Duration    // 所要時間が最後に変更された
+}
+
 public class ARNavigationManager : MonoBehaviour
 {
     [Header("AR Components")]
@@ -33,14 +43,15 @@ public class ARNavigationManager : MonoBehaviour
     public TMP_InputField DestinationInputField; // TMP_InputFieldに変更
     public Button NavigateButton;
     public Button StartMovementButton; // 移動開始ボタン
-    public Button StopMovementButton; // 移動停止ボタン
     public TMP_InputField SpeedInputField; // 移動速度入力フィールド
+    public TMP_InputField DurationInputField; // 所要時間入力フィールド
     public TMP_Text StatusText; // TMP_Textに変更
     public TMP_Text RouteInfoText; // ルート情報表示用
     public TMP_Dropdown ModeDropdown; // ナビゲーションモード選択用
     
     [Header("Navigation Settings")]
     public float MaxDistanceFromUser = 10.0f; // ユーザーから離れすぎと判断する距離（メートル）
+    public float ResumeDistanceFromUser = 6.0f; // 一時停止後に移動を再開する距離（メートル）
     public float MinDistanceFromUser = 2.0f; // ユーザーに追い越されそうと判断する距離（メートル）
     public float SpeedBoostMultiplier = 1.5f; // 追い越され防止時の速度倍率
 
@@ -50,6 +61,11 @@ public class ARNavigationManager : MonoBehaviour
     private GameObject _currentLocationCharacter; // 現在地に配置された初期キャラクターオブジェクト
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
     private LineRenderer _lineRenderer; // LineRendererコンポーネント
+    private Material _lineMaterial; // LineRenderer用のマテリアル
+    private float _lineTextureOffset = 0f; // テクスチャオフセット値
+    [Header("Line Animation Settings")]
+    public float LineAnimationSpeed = 1.0f; // テクスチャアニメーション速度
+    public float LineTextureScale = 2.0f; // テクスチャのタイリングスケール
 
     // 移動システム関連
     private List<Vector3> _routePoints = new List<Vector3>(); // ルートのワールド座標ポイント
@@ -68,6 +84,7 @@ public class ARNavigationManager : MonoBehaviour
     private System.DateTime _plannedArrivalTime; // 予定到着時刻（OnTimeモード用）
     private int _pausedTimeSeconds = 0; // 一時停止の累積時間（秒）
     private float _pauseStartTime = 0f; // 一時停止開始時のTime.time
+    private LastManualInput _lastManualInput = LastManualInput.None; // 最後に変更された入力
     
 
     private void Start()
@@ -75,12 +92,23 @@ public class ARNavigationManager : MonoBehaviour
         // ボタンにクリックイベントを登録
         NavigateButton.onClick.AddListener(OnNavigateButtonClick);
         StartMovementButton.onClick.AddListener(OnStartMovementClick);
-        StopMovementButton.onClick.AddListener(OnStopMovementClick);
 
         // 初期UI状態設定
         StartMovementButton.interactable = false;
-        StopMovementButton.interactable = false;
         SpeedInputField.text = "1.0 m/s"; // デフォルト速度
+        if (DurationInputField != null)
+        {
+            DurationInputField.text = "0:00"; // デフォルト時間
+        }
+        
+        // 速度入力フィールドの変更イベントを登録（リアルタイム変更用）
+        SpeedInputField.onValueChanged.AddListener(OnSpeedChanged);
+        
+        // 所要時間入力フィールドの変更イベントを登録
+        if (DurationInputField != null)
+        {
+            DurationInputField.onValueChanged.AddListener(OnDurationChanged);
+        }
         
         // モード選択UIの初期化
         if (ModeDropdown != null)
@@ -99,11 +127,65 @@ public class ARNavigationManager : MonoBehaviour
             {
                 Debug.LogError("LineObjectにLineRendererコンポーネントがありません。");
             }
-            _lineRenderer.positionCount = 0;
+            else
+            {
+                // LineRenderer用のマテリアルを作成（流れるテクスチャ用）
+                _lineMaterial = new Material(Shader.Find("Unlit/Texture"));
+                
+                // ストライプパターンのテクスチャを生成
+                Texture2D stripeTexture = CreateStripeTexture(128, 16);
+                _lineMaterial.mainTexture = stripeTexture;
+                _lineMaterial.mainTextureScale = new Vector2(LineTextureScale, 1);
+                _lineMaterial.color = Color.white;
+                
+                _lineRenderer.material = _lineMaterial;
+                _lineRenderer.textureMode = LineTextureMode.Tile; // タイルモードに設定
+                _lineRenderer.positionCount = 0;
+                Debug.Log("[LineRenderer] Material initialized for texture animation with stripe pattern.");
+            }
         }
         else
         {
             Debug.LogError("LineObjectが設定されていません。");
+        }
+        
+        // AR Occlusion Managerの診断
+        CheckOcclusionManager();
+    }
+    
+    /// <summary>
+    /// AR Occlusion Managerの設定を確認
+    /// </summary>
+    private void CheckOcclusionManager()
+    {
+        var occlusionManager = FindObjectOfType<AROcclusionManager>();
+        if (occlusionManager != null)
+        {
+            Debug.Log($"[Occlusion] AROcclusionManager found. RequestedEnvironmentDepthMode: {occlusionManager.requestedEnvironmentDepthMode}");
+            Debug.Log($"[Occlusion] CurrentEnvironmentDepthMode: {occlusionManager.currentEnvironmentDepthMode}");
+            
+            // Subsystemが存在する場合、サポート情報を表示
+            if (occlusionManager.subsystem != null)
+            {
+                Debug.Log($"[Occlusion] Subsystem running: {occlusionManager.subsystem.running}");
+            }
+        }
+        else
+        {
+            Debug.LogWarning("[Occlusion] AROcclusionManager not found in scene. Add it to XR Origin for occlusion support.");
+        }
+        
+        // AR Streetscape Geometry Managerの確認（Occlusion用に必要）
+        var streetscapeManager = FindObjectOfType<ARStreetscapeGeometryManager>();
+        if (streetscapeManager != null)
+        {
+            Debug.Log("[Occlusion] ARStreetscapeGeometryManager found - required for building/terrain occlusion.");
+        }
+        else
+        {
+            Debug.LogWarning("[Occlusion] ARStreetscapeGeometryManager NOT FOUND! This is required for proper occlusion.");
+            Debug.LogWarning("[Occlusion] Please add ARStreetscapeGeometryManager component to XR Origin.");
+            Debug.LogWarning("[Occlusion] Reference: https://tech.fusic.co.jp/posts/2024-03-01-unity-arcore-geospatial-api/ section 5.1");
         }
     }
 
@@ -111,6 +193,9 @@ public class ARNavigationManager : MonoBehaviour
     {
         // ルートアンカーがあれば、毎フレームLineRendererを更新
         UpdateLineRenderer();
+        
+        // LineRendererのテクスチャアニメーション
+        AnimateLineTexture();
         
         // 移動システムの更新
         if (_isMoving && _movingPrefab != null && _routePoints.Count > 1)
@@ -449,6 +534,13 @@ public class ARNavigationManager : MonoBehaviour
             UpdateRouteInfo();
             SpeedInputField.text = $"{_moveSpeed:F1} m/s";
             
+            // 所要時間フィールドも更新
+            if (DurationInputField != null)
+            {
+                int durationSeconds = ParseDurationToSeconds(_routeDuration);
+                DurationInputField.text = FormatDurationSeconds(durationSeconds);
+            }
+            
             SetStatusText($"ルートを発見！ 距離: {_routeDistanceMeters}m, 時間: {_routeDuration}");
 
             // ポリラインをデコードしてARアンカーを設置
@@ -744,6 +836,51 @@ public class ARNavigationManager : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// LineRendererのテクスチャをアニメーションさせる（流れるエフェクト）
+    /// </summary>
+    private void AnimateLineTexture()
+    {
+        if (_lineMaterial != null && _lineRenderer != null && _lineRenderer.positionCount > 1)
+        {
+            // テクスチャオフセットを時間経過で更新
+            _lineTextureOffset += Time.deltaTime * LineAnimationSpeed;
+            if (_lineTextureOffset > 1.0f)
+            {
+                _lineTextureOffset -= 1.0f; // ループ
+            }
+            
+            // マテリアルのテクスチャオフセットを設定
+            _lineMaterial.mainTextureOffset = new Vector2(_lineTextureOffset, 0);
+        }
+    }
+
+    /// <summary>
+    /// ストライプパターンのテクスチャを生成
+    /// </summary>
+    private Texture2D CreateStripeTexture(int width, int height)
+    {
+        Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
+        texture.wrapMode = TextureWrapMode.Repeat;
+        texture.filterMode = FilterMode.Point; // ピクセルアート風に明確な境界
+        
+        // ストライプパターンを作成（黄色と黒の縞模様）
+        int stripeWidth = width / 8; // 8本のストライプ
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                // ストライプパターン：黄色と黒を交互に
+                bool isYellow = (x / stripeWidth) % 2 == 0;
+                Color color = isYellow ? Color.yellow : Color.black;
+                texture.SetPixel(x, y, color);
+            }
+        }
+        
+        texture.Apply();
+        return texture;
+    }
+
     // ========================================
     // 移動システム関連メソッド
     // ========================================
@@ -818,6 +955,110 @@ public class ARNavigationManager : MonoBehaviour
             _plannedArrivalTime = System.DateTime.Now.AddSeconds(remainingSeconds);
             Debug.Log($"[Navigation] Planned arrival time set to: {_plannedArrivalTime:HH:mm}");
         }
+    }
+    
+    /// <summary>
+    /// 速度入力フィールド変更時のハンドラー（リアルタイム変更）
+    /// </summary>
+    private void OnSpeedChanged(string speedText)
+    {
+        // 移動中のみ速度を更新（移動前はOnStartMovementClickで処理）
+        if (!_isMoving) return;
+        
+        // 単位を除去してパース
+        string cleanText = speedText.Replace(" m/s", "").Replace("m/s", "").Trim();
+        if (float.TryParse(cleanText, out float inputSpeed) && inputSpeed > 0)
+        {
+            _moveSpeed = inputSpeed;
+            _baseSpeed = inputSpeed; // 基本速度も更新
+            _lastManualInput = LastManualInput.Speed; // 速度が最後に変更された
+            
+            Debug.Log($"[Navigation] Speed changed during movement: {_moveSpeed:F1}m/s");
+            
+            // 速度から所要時間を再計算してDurationInputFieldを更新
+            if (DurationInputField != null && _routeDistanceMeters > 0)
+            {
+                int calculatedSeconds = Mathf.RoundToInt(_routeDistanceMeters / inputSpeed);
+                DurationInputField.text = FormatDurationSeconds(calculatedSeconds);
+                _routeDuration = $"{calculatedSeconds}s";
+            }
+            
+            // Guideモードでは新しい速度で到着時間を再計算
+            if (_currentMode == NavigationMode.Guide)
+            {
+                UpdateRouteInfo();
+            }
+        }
+    }
+    
+    /// <summary>
+    /// 所要時間入力フィールド変更時のハンドラー（リアルタイム変更）
+    /// </summary>
+    private void OnDurationChanged(string durationText)
+    {
+        // 移動中のみ更新
+        if (!_isMoving) return;
+        
+        // "分:秒"形式をパース（例："5:30" → 330秒）
+        int seconds = ParseDurationFromInput(durationText);
+        if (seconds > 0 && _routeDistanceMeters > 0)
+        {
+            // 所要時間から速度を再計算
+            float calculatedSpeed = (float)_routeDistanceMeters / seconds;
+            _moveSpeed = calculatedSpeed;
+            _baseSpeed = calculatedSpeed;
+            _routeDuration = $"{seconds}s";
+            _lastManualInput = LastManualInput.Duration; // 時間が最後に変更された
+            
+            Debug.Log($"[Navigation] Duration changed during movement: {seconds}s, calculated speed: {calculatedSpeed:F1}m/s");
+            
+            // 速度フィールドを更新
+            SpeedInputField.text = $"{calculatedSpeed:F1} m/s";
+            
+            // Guide モードでは新しい速度で到着時間を再計算
+            if (_currentMode == NavigationMode.Guide)
+            {
+                UpdateRouteInfo();
+            }
+        }
+    }
+    
+    /// <summary>
+    /// 秒数を"分:秒"形式にフォーマット
+    /// </summary>
+    private string FormatDurationSeconds(int totalSeconds)
+    {
+        int minutes = totalSeconds / 60;
+        int seconds = totalSeconds % 60;
+        return $"{minutes}:{seconds:D2}";
+    }
+    
+    /// <summary>
+    /// "分:秒"形式の文字列を秒数にパース
+    /// </summary>
+    private int ParseDurationFromInput(string durationText)
+    {
+        try
+        {
+            string[] parts = durationText.Split(':');
+            if (parts.Length == 2)
+            {
+                if (int.TryParse(parts[0], out int minutes) && int.TryParse(parts[1], out int seconds))
+                {
+                    return minutes * 60 + seconds;
+                }
+            }
+            // "秒"のみの入力も受け付ける
+            else if (int.TryParse(durationText, out int totalSeconds))
+            {
+                return totalSeconds;
+            }
+        }
+        catch
+        {
+            // パース失敗時は0を返す
+        }
+        return 0;
     }
     
     /// <summary>
@@ -978,46 +1219,11 @@ public class ARNavigationManager : MonoBehaviour
         }
         
         StartMovementButton.interactable = false;
-        StopMovementButton.interactable = true;
         SetStatusText($"移動開始！速度: {_moveSpeed:F1}m/s");
         
         Debug.Log($"[Movement] Started movement with speed {_moveSpeed:F1}m/s, Route has {_routeAnchors.Count} anchors");
     }
     
-    /// <summary>
-    /// 移動停止ボタンクリック
-    /// </summary>
-    private void OnStopMovementClick()
-    {
-        _isMoving = false;
-        
-        // アニメーション停止
-        if (_movingAnimator != null)
-        {
-            _movingAnimator.SetBool("IsWalking", false);
-        }
-
-        // 移動用プレハブを削除
-        if (_movingPrefab != null)
-        {
-            Destroy(_movingPrefab);
-            _movingPrefab = null;
-            _movingAnimator = null;
-        }
-        
-        // 元のキャラクターを再表示
-        if (_currentLocationCharacter != null)
-        {
-            _currentLocationCharacter.SetActive(true);
-            Debug.Log("[Movement] Initial character restored");
-        }
-        
-        StartMovementButton.interactable = true;
-        StopMovementButton.interactable = false;
-        SetStatusText("移動を停止しました。");
-        
-        Debug.Log("[Movement] Movement stopped");
-    }
     
     /// <summary>
     /// 移動システムの毎フレーム更新
@@ -1029,33 +1235,49 @@ public class ARNavigationManager : MonoBehaviour
         // ユーザーとキャラクターの距離を監視
         float distanceFromUser = GetDistanceFromUser();
         
-        // 離れすぎている場合：一時停止
-        if (distanceFromUser > MaxDistanceFromUser)
+        // 一時停止中の場合：ResumeDistanceまで近づかないと再開しない（ヒステリシス）
+        if (_isPaused)
         {
-            if (!_isPaused)
+            if (distanceFromUser <= ResumeDistanceFromUser)
             {
-                _isPaused = true;
-                _pauseStartTime = Time.time; // 一時停止開始時刻を記録
-                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
-                {
-                    _movingAnimator.SetBool("IsWalking", false);
-                }
-                Debug.Log($"[Navigation] Character paused - User too far: {distanceFromUser:F1}m");
-            }
-            return; // 一時停止中は移動処理をスキップ
-        }
-        // 追い越されそうな場合：速度UP
-        else if (distanceFromUser < MinDistanceFromUser)
-        {
-            if (_isPaused)
-            {
+                // 一時停止時間を累積
+                float pauseDuration = Time.time - _pauseStartTime;
+                _pausedTimeSeconds += Mathf.RoundToInt(pauseDuration);
+                
                 _isPaused = false;
                 if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
                 {
                     _movingAnimator.SetBool("IsWalking", true);
                 }
-                Debug.Log($"[Navigation] Character resumed from pause");
+                Debug.Log($"[Navigation] Character resumed - User distance: {distanceFromUser:F1}m (threshold: {ResumeDistanceFromUser:F1}m)");
+                
+                // OnTimeモードの場合、到着時刻を維持するために速度を再計算
+                if (_currentMode == NavigationMode.OnTime)
+                {
+                    RecalculateSpeedForOnTimeMode();
+                }
             }
+            else
+            {
+                // まだ遠いので一時停止継続
+                return; // 移動処理をスキップ
+            }
+        }
+        // 通常動作中：離れすぎたら一時停止
+        else if (distanceFromUser > MaxDistanceFromUser)
+        {
+            _isPaused = true;
+            _pauseStartTime = Time.time; // 一時停止開始時刻を記録
+            if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+            {
+                _movingAnimator.SetBool("IsWalking", false);
+            }
+            Debug.Log($"[Navigation] Character paused - User too far: {distanceFromUser:F1}m (threshold: {MaxDistanceFromUser:F1}m)");
+            return; // 一時停止中は移動処理をスキップ
+        }
+        // 追い越されそうな場合：速度UP
+        else if (distanceFromUser < MinDistanceFromUser)
+        {
             // 速度を一時的にブースト
             float boostedSpeed = _baseSpeed * SpeedBoostMultiplier;
             _moveSpeed = boostedSpeed;
@@ -1069,32 +1291,13 @@ public class ARNavigationManager : MonoBehaviour
         // 適切な距離：通常速度
         else
         {
-            if (_isPaused)
+            // OnTimeモードでは速度を再計算、Guideモードでは基本速度を維持
+            if (_currentMode == NavigationMode.OnTime)
             {
-                // 一時停止時間を累積
-                float pauseDuration = Time.time - _pauseStartTime;
-                _pausedTimeSeconds += Mathf.RoundToInt(pauseDuration);
-                
-                _isPaused = false;
-                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
-                {
-                    _movingAnimator.SetBool("IsWalking", true);
-                }
-                
-                // OnTimeモードの場合、到着時刻を維持するために速度を再計算
-                if (_currentMode == NavigationMode.OnTime)
-                {
-                    RecalculateSpeedForOnTimeMode();
-                    Debug.Log($"[Navigation] Character resumed - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
-                }
-                else
-                {
-                    Debug.Log($"[Navigation] Character resumed from pause");
-                }
+                RecalculateSpeedForOnTimeMode();
+                Debug.Log($"[Navigation] Normal speed - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
             }
-            
-            // Guideモードでは基本速度を維持、OnTimeモードでは再計算された速度を使用
-            if (_currentMode == NavigationMode.Guide)
+            else
             {
                 _moveSpeed = _baseSpeed; // 通常速度に戻す
             }
@@ -1125,8 +1328,18 @@ public class ARNavigationManager : MonoBehaviour
             _currentRouteProgress = 1.0f;
             _movingPrefab.transform.position = currentRoutePoints[currentRoutePoints.Count - 1];
             
-            OnStopMovementClick(); // 自動停止
+            // 移動停止
+            _isMoving = false;
+            
+            // アニメーション停止
+            if (_movingAnimator != null)
+            {
+                _movingAnimator.SetBool("IsWalking", false);
+            }
+            
+            StartMovementButton.interactable = true;
             SetStatusText("目的地に到着しました！");
+            Debug.Log("[Movement] Destination reached");
             return;
         }
         
