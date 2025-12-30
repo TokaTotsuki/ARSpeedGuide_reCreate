@@ -62,10 +62,8 @@ public class ARNavigationManager : MonoBehaviour
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
     private LineRenderer _lineRenderer; // LineRendererコンポーネント
     private Material _lineMaterial; // LineRenderer用のマテリアル
-    private float _lineTextureOffset = 0f; // テクスチャオフセット値
-    [Header("Line Animation Settings")]
-    public float LineAnimationSpeed = 1.0f; // テクスチャアニメーション速度
-    public float LineTextureScale = 2.0f; // テクスチャのタイリングスケール
+    [Header("Line Settings")]
+    public float LineTextureScale = 3.0f; // テクスチャのタイリングスケール（矢印の密度）
 
     // 移動システム関連
     private List<Vector3> _routePoints = new List<Vector3>(); // ルートのワールド座標ポイント
@@ -129,19 +127,19 @@ public class ARNavigationManager : MonoBehaviour
             }
             else
             {
-                // LineRenderer用のマテリアルを作成（流れるテクスチャ用）
-                _lineMaterial = new Material(Shader.Find("Unlit/Texture"));
+                // LineRenderer用のマテリアルを作成（矢羽根柄の点線用）
+                _lineMaterial = new Material(Shader.Find("Unlit/Transparent"));
                 
-                // ストライプパターンのテクスチャを生成
-                Texture2D stripeTexture = CreateStripeTexture(128, 16);
-                _lineMaterial.mainTexture = stripeTexture;
+                // 矢羽根柄のテクスチャを生成
+                Texture2D arrowTexture = CreateArrowDashedTexture(256, 64);
+                _lineMaterial.mainTexture = arrowTexture;
                 _lineMaterial.mainTextureScale = new Vector2(LineTextureScale, 1);
                 _lineMaterial.color = Color.white;
                 
                 _lineRenderer.material = _lineMaterial;
                 _lineRenderer.textureMode = LineTextureMode.Tile; // タイルモードに設定
                 _lineRenderer.positionCount = 0;
-                Debug.Log("[LineRenderer] Material initialized for texture animation with stripe pattern.");
+                Debug.Log("[LineRenderer] Material initialized with arrow dashed pattern.");
             }
         }
         else
@@ -193,9 +191,6 @@ public class ARNavigationManager : MonoBehaviour
     {
         // ルートアンカーがあれば、毎フレームLineRendererを更新
         UpdateLineRenderer();
-        
-        // LineRendererのテクスチャアニメーション
-        AnimateLineTexture();
         
         // 移動システムの更新
         if (_isMoving && _movingPrefab != null && _routePoints.Count > 1)
@@ -837,48 +832,75 @@ public class ARNavigationManager : MonoBehaviour
     }
 
     /// <summary>
-    /// LineRendererのテクスチャをアニメーションさせる（流れるエフェクト）
+    /// 矢羽根柄の点線テクスチャを生成
     /// </summary>
-    private void AnimateLineTexture()
-    {
-        if (_lineMaterial != null && _lineRenderer != null && _lineRenderer.positionCount > 1)
-        {
-            // テクスチャオフセットを時間経過で更新
-            _lineTextureOffset += Time.deltaTime * LineAnimationSpeed;
-            if (_lineTextureOffset > 1.0f)
-            {
-                _lineTextureOffset -= 1.0f; // ループ
-            }
-            
-            // マテリアルのテクスチャオフセットを設定
-            _lineMaterial.mainTextureOffset = new Vector2(_lineTextureOffset, 0);
-        }
-    }
-
-    /// <summary>
-    /// ストライプパターンのテクスチャを生成
-    /// </summary>
-    private Texture2D CreateStripeTexture(int width, int height)
+    private Texture2D CreateArrowDashedTexture(int width, int height)
     {
         Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
         texture.wrapMode = TextureWrapMode.Repeat;
-        texture.filterMode = FilterMode.Point; // ピクセルアート風に明確な境界
+        texture.filterMode = FilterMode.Bilinear;
         
-        // ストライプパターンを作成（黄色と黒の縞模様）
-        int stripeWidth = width / 8; // 8本のストライプ
+        // 背景を透明に
+        Color transparent = new Color(0, 0, 0, 0);
+        Color arrowColor = new Color(0.2f, 0.5f, 1.0f, 1.0f); // 青色
+        
         for (int y = 0; y < height; y++)
         {
             for (int x = 0; x < width; x++)
             {
-                // ストライプパターン：黄色と黒を交互に
-                bool isYellow = (x / stripeWidth) % 2 == 0;
-                Color color = isYellow ? Color.yellow : Color.black;
-                texture.SetPixel(x, y, color);
+                texture.SetPixel(x, y, transparent);
             }
+        }
+        
+        // 矢羽根（シェブロン）パターンを描画
+        int arrowCount = 3; // 3つの矢印を配置
+        int arrowSpacing = width / arrowCount;
+        
+        for (int i = 0; i < arrowCount; i++)
+        {
+            int arrowX = i * arrowSpacing;
+            DrawChevron(texture, arrowX, height / 2, 50, 30, arrowColor);
         }
         
         texture.Apply();
         return texture;
+    }
+    
+    /// <summary>
+    /// シェブロン（矢印）を描画
+    /// </summary>
+    private void DrawChevron(Texture2D texture, int centerX, int centerY, int width, int height, Color color)
+    {
+        int halfWidth = width / 2;
+        int halfHeight = height / 2;
+        
+        // 右向きシェブロン（>形状）を描画
+        for (int y = -halfHeight; y <= halfHeight; y++)
+        {
+            for (int x = 0; x < halfWidth; x++)
+            {
+                // 上半分の斜線
+                if (y < 0 && x >= -y && x <= -y + 8)
+                {
+                    int px = centerX + x;
+                    int py = centerY + y;
+                    if (px >= 0 && px < texture.width && py >= 0 && py < texture.height)
+                    {
+                        texture.SetPixel(px, py, color);
+                    }
+                }
+                // 下半分の斜線
+                else if (y >= 0 && x >= y && x <= y + 8)
+                {
+                    int px = centerX + x;
+                    int py = centerY + y;
+                    if (px >= 0 && px < texture.width && py >= 0 && py < texture.height)
+                    {
+                        texture.SetPixel(px, py, color);
+                    }
+                }
+            }
+        }
     }
 
     // ========================================
@@ -1278,15 +1300,12 @@ public class ARNavigationManager : MonoBehaviour
         // 追い越されそうな場合：速度UP
         else if (distanceFromUser < MinDistanceFromUser)
         {
-            // 速度を一時的にブースト
+            // 速度を一時的にブースト（OnTimeモードの速度計算より優先）
             float boostedSpeed = _baseSpeed * SpeedBoostMultiplier;
             _moveSpeed = boostedSpeed;
             
-            // デバッグログ（5秒ごと）
-            if (Time.frameCount % 300 == 0)
-            {
-                Debug.Log($"[Navigation] Speed boost active - User close: {distanceFromUser:F1}m, Speed: {_moveSpeed:F1}m/s");
-            }
+            // デバッグログ（毎フレーム確認用）
+            Debug.Log($"[Navigation] ⚡ Speed boost active! - User distance: {distanceFromUser:F1}m (threshold: {MinDistanceFromUser:F1}m), Boosted speed: {_moveSpeed:F1}m/s (base: {_baseSpeed:F1}m/s, multiplier: {SpeedBoostMultiplier}x)");
         }
         // 適切な距離：通常速度
         else
@@ -1295,7 +1314,11 @@ public class ARNavigationManager : MonoBehaviour
             if (_currentMode == NavigationMode.OnTime)
             {
                 RecalculateSpeedForOnTimeMode();
-                Debug.Log($"[Navigation] Normal speed - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
+                // 5秒ごとにログ出力
+                if (Time.frameCount % 300 == 0)
+                {
+                    Debug.Log($"[Navigation] Normal speed (OnTime) - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
+                }
             }
             else
             {
