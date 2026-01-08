@@ -52,8 +52,9 @@ public class ARNavigationManager : MonoBehaviour
     [Header("Navigation Settings")]
     public float MaxDistanceFromUser = 10.0f; // ユーザーから離れすぎと判断する距離（メートル）
     public float ResumeDistanceFromUser = 6.0f; // 一時停止後に移動を再開する距離（メートル）
-    public float MinDistanceFromUser = 2.0f; // ユーザーに追い越されそうと判断する距離（メートル）
-    public float SpeedBoostMultiplier = 1.5f; // 追い越され防止時の速度倍率
+    public float MinDistanceFromUser = 3.0f; // ユーザーに追い越されそうと判断する距離（メートル）
+    public float SpeedBoostMultiplier = 2.0f; // 追い越され防止時の速度倍率
+    public float BaseWalkAnimationSpeed = 1.2f; // アニメーション速度の基準となる移動速度（m/s）
 
     // 検索結果を保持する変数
     private NewPlace _foundPlace;
@@ -99,13 +100,13 @@ public class ARNavigationManager : MonoBehaviour
             DurationInputField.text = "0:00"; // デフォルト時間
         }
         
-        // 速度入力フィールドの変更イベントを登録（リアルタイム変更用）
-        SpeedInputField.onValueChanged.AddListener(OnSpeedChanged);
+        // 速度入力フィールドの変更イベントを登録（入力完了時のみ）
+        SpeedInputField.onEndEdit.AddListener(OnSpeedChanged);
         
-        // 所要時間入力フィールドの変更イベントを登録
+        // 所要時間入力フィールドの変更イベントを登録（入力完了時のみ）
         if (DurationInputField != null)
         {
-            DurationInputField.onValueChanged.AddListener(OnDurationChanged);
+            DurationInputField.onEndEdit.AddListener(OnDurationChanged);
         }
         
         // モード選択UIの初期化
@@ -874,13 +875,13 @@ public class ARNavigationManager : MonoBehaviour
         int halfWidth = width / 2;
         int halfHeight = height / 2;
         
-        // 右向きシェブロン（>形状）を描画
+        // 右向きシェブロン（>形状）を描画 - X軸を反転して進行方向に合わせる
         for (int y = -halfHeight; y <= halfHeight; y++)
         {
-            for (int x = 0; x < halfWidth; x++)
+            for (int x = -halfWidth; x <= 0; x++)
             {
-                // 上半分の斜線
-                if (y < 0 && x >= -y && x <= -y + 8)
+                // 上半分の斜線（左上から中央へ）
+                if (y < 0 && x <= y && x >= y - 8)
                 {
                     int px = centerX + x;
                     int py = centerY + y;
@@ -889,8 +890,8 @@ public class ARNavigationManager : MonoBehaviour
                         texture.SetPixel(px, py, color);
                     }
                 }
-                // 下半分の斜線
-                else if (y >= 0 && x >= y && x <= y + 8)
+                // 下半分の斜線（中央から左下へ）
+                else if (y >= 0 && x <= -y && x >= -y - 8)
                 {
                     int px = centerX + x;
                     int py = centerY + y;
@@ -960,6 +961,25 @@ public class ARNavigationManager : MonoBehaviour
         characterPos.y = 0;
         
         return Vector3.Distance(userPos, characterPos);
+    }
+    
+    /// <summary>
+    /// 現在の移動速度に応じてアニメーション再生速度を更新
+    /// </summary>
+    private void UpdateAnimationSpeed()
+    {
+        if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+        {
+            // 基準速度に対する現在速度の比率でアニメーション速度を調整
+            float animationSpeedMultiplier = _moveSpeed / BaseWalkAnimationSpeed;
+            _movingAnimator.speed = animationSpeedMultiplier;
+            
+            // デバッグ情報（10秒ごと）
+            if (Time.frameCount % 600 == 0)
+            {
+                Debug.Log($"[Animation] Speed adjusted: {animationSpeedMultiplier:F2}x (moveSpeed: {_moveSpeed:F1}m/s, base: {BaseWalkAnimationSpeed:F1}m/s)");
+            }
+        }
     }
     
     /// <summary>
@@ -1222,6 +1242,10 @@ public class ARNavigationManager : MonoBehaviour
                 {
                     // パラメータ IsWalking が存在する前提でON
                     _movingAnimator.SetBool("IsWalking", true);
+                    
+                    // 初期アニメーション速度を設定
+                    UpdateAnimationSpeed();
+                    
                     Debug.Log("[Movement] Animator controller active, IsWalking=true");
                 }
             }
@@ -1278,6 +1302,9 @@ public class ARNavigationManager : MonoBehaviour
                 {
                     RecalculateSpeedForOnTimeMode();
                 }
+                
+                // アニメーション速度を更新
+                UpdateAnimationSpeed();
             }
             else
             {
@@ -1304,6 +1331,9 @@ public class ARNavigationManager : MonoBehaviour
             float boostedSpeed = _baseSpeed * SpeedBoostMultiplier;
             _moveSpeed = boostedSpeed;
             
+            // アニメーション速度も連動
+            UpdateAnimationSpeed();
+            
             // デバッグログ（毎フレーム確認用）
             Debug.Log($"[Navigation] ⚡ Speed boost active! - User distance: {distanceFromUser:F1}m (threshold: {MinDistanceFromUser:F1}m), Boosted speed: {_moveSpeed:F1}m/s (base: {_baseSpeed:F1}m/s, multiplier: {SpeedBoostMultiplier}x)");
         }
@@ -1324,6 +1354,9 @@ public class ARNavigationManager : MonoBehaviour
             {
                 _moveSpeed = _baseSpeed; // 通常速度に戻す
             }
+            
+            // アニメーション速度を更新
+            UpdateAnimationSpeed();
         }
         
         // LineRendererと同じアンカー座標を使用してルート計算
