@@ -64,7 +64,7 @@ public class ARNavigationManager : MonoBehaviour
     private LineRenderer _lineRenderer; // LineRendererコンポーネント
     private Material _lineMaterial; // LineRenderer用のマテリアル
     [Header("Line Settings")]
-    public float LineTextureScale = 3.0f; // テクスチャのタイリングスケール（矢印の密度）
+    public float LineTextureScale = 1.5f; // テクスチャのタイリングスケール（矢印の密度）
 
     // 移動システム関連
     private List<Vector3> _routePoints = new List<Vector3>(); // ルートのワールド座標ポイント
@@ -725,6 +725,14 @@ public class ARNavigationManager : MonoBehaviour
                         anchorObject.transform.SetParent(result.Anchor.transform, false);                    // ローカル位置とローカル回転をリセット（アンカーと同じ位置・回転にする）
                     anchorObject.transform.localPosition = Vector3.zero;
                     anchorObject.transform.localRotation = Quaternion.identity;
+                    anchorObject.transform.localScale = new Vector3(1.5f, 1.5f, 1.5f);
+                    
+                    // SkinnedMeshRendererのbounds問題を修正（視錐台カリング対策）
+                    var skinnedRenderers = anchorObject.GetComponentsInChildren<SkinnedMeshRenderer>();
+                    foreach (var skinnedRenderer in skinnedRenderers)
+                    {
+                        skinnedRenderer.updateWhenOffscreen = true;
+                    }
                     
                     _currentLocationAnchor = result.Anchor;
                     _currentLocationCharacter = anchorObject; // 初期キャラクターオブジェクトを保存
@@ -860,7 +868,7 @@ public class ARNavigationManager : MonoBehaviour
         for (int i = 0; i < arrowCount; i++)
         {
             int arrowX = i * arrowSpacing;
-            DrawChevron(texture, arrowX, height / 2, 50, 30, arrowColor);
+            DrawChevron(texture, arrowX, height / 2, 150, 300, arrowColor);
         }
         
         texture.Apply();
@@ -1004,9 +1012,6 @@ public class ARNavigationManager : MonoBehaviour
     /// </summary>
     private void OnSpeedChanged(string speedText)
     {
-        // 移動中のみ速度を更新（移動前はOnStartMovementClickで処理）
-        if (!_isMoving) return;
-        
         // 単位を除去してパース
         string cleanText = speedText.Replace(" m/s", "").Replace("m/s", "").Trim();
         if (float.TryParse(cleanText, out float inputSpeed) && inputSpeed > 0)
@@ -1015,7 +1020,7 @@ public class ARNavigationManager : MonoBehaviour
             _baseSpeed = inputSpeed; // 基本速度も更新
             _lastManualInput = LastManualInput.Speed; // 速度が最後に変更された
             
-            Debug.Log($"[Navigation] Speed changed during movement: {_moveSpeed:F1}m/s");
+            Debug.Log($"[Navigation] Speed changed: {_moveSpeed:F1}m/s (isMoving: {_isMoving})");
             
             // 速度から所要時間を再計算してDurationInputFieldを更新
             if (DurationInputField != null && _routeDistanceMeters > 0)
@@ -1025,11 +1030,8 @@ public class ARNavigationManager : MonoBehaviour
                 _routeDuration = $"{calculatedSeconds}s";
             }
             
-            // Guideモードでは新しい速度で到着時間を再計算
-            if (_currentMode == NavigationMode.Guide)
-            {
-                UpdateRouteInfo();
-            }
+            // ルート情報を更新
+            UpdateRouteInfo();
         }
     }
     
@@ -1038,9 +1040,6 @@ public class ARNavigationManager : MonoBehaviour
     /// </summary>
     private void OnDurationChanged(string durationText)
     {
-        // 移動中のみ更新
-        if (!_isMoving) return;
-        
         // "分:秒"形式をパース（例："5:30" → 330秒）
         int seconds = ParseDurationFromInput(durationText);
         if (seconds > 0 && _routeDistanceMeters > 0)
@@ -1052,16 +1051,13 @@ public class ARNavigationManager : MonoBehaviour
             _routeDuration = $"{seconds}s";
             _lastManualInput = LastManualInput.Duration; // 時間が最後に変更された
             
-            Debug.Log($"[Navigation] Duration changed during movement: {seconds}s, calculated speed: {calculatedSpeed:F1}m/s");
+            Debug.Log($"[Navigation] Duration changed: {seconds}s, calculated speed: {calculatedSpeed:F1}m/s (isMoving: {_isMoving})");
             
             // 速度フィールドを更新
             SpeedInputField.text = $"{calculatedSpeed:F1} m/s";
             
-            // Guide モードでは新しい速度で到着時間を再計算
-            if (_currentMode == NavigationMode.Guide)
-            {
-                UpdateRouteInfo();
-            }
+            // ルート情報を更新
+            UpdateRouteInfo();
         }
     }
     
@@ -1133,9 +1129,8 @@ public class ARNavigationManager : MonoBehaviour
             // 必要な速度 = 残り距離 / 残り時間
             float requiredSpeed = remainingDistance / remainingSeconds;
             _moveSpeed = Mathf.Max(requiredSpeed, _baseSpeed); // 最低でも基本速度は維持
-            _baseSpeed = _moveSpeed; // 基本速度を更新
             
-            Debug.Log($"[Navigation] Speed recalculated - Remaining: {remainingDistance:F0}m in {remainingSeconds:F0}s, New speed: {_moveSpeed:F1}m/s");
+            Debug.Log($"[Navigation] Speed recalculated - Remaining: {remainingDistance:F0}m in {remainingSeconds:F0}s, Required: {requiredSpeed:F1}m/s, Applied: {_moveSpeed:F1}m/s (base: {_baseSpeed:F1}m/s)");
         }
     }
     
@@ -1219,8 +1214,16 @@ public class ARNavigationManager : MonoBehaviour
             Vector3 startPosition = _routeAnchors[0].transform.position;
             _movingPrefab = Instantiate(AnchorPrefab, startPosition, Quaternion.identity);
             _movingPrefab.name = "MovingPrefab";
+            _movingPrefab.transform.localScale = new Vector3(1.5f, 1.5f, 1.5f);
             
-            Debug.Log($"[Movement] MovingPrefab created - Active: {_movingPrefab.activeSelf}, Position: {_movingPrefab.transform.position}");
+            // SkinnedMeshRendererのbounds問題を修正（視錐台カリング対策）
+            var skinnedRenderers = _movingPrefab.GetComponentsInChildren<SkinnedMeshRenderer>();
+            foreach (var skinnedRenderer in skinnedRenderers)
+            {
+                skinnedRenderer.updateWhenOffscreen = true;
+            }
+            
+            Debug.Log($"[Movement] MovingPrefab created - Active: {_movingPrefab.activeSelf}, Position: {_movingPrefab.transform.position}, Scale: {_movingPrefab.transform.localScale}");
             
             // MeshRendererの確認
             var renderers = _movingPrefab.GetComponentsInChildren<MeshRenderer>();
@@ -1324,8 +1327,8 @@ public class ARNavigationManager : MonoBehaviour
             Debug.Log($"[Navigation] Character paused - User too far: {distanceFromUser:F1}m (threshold: {MaxDistanceFromUser:F1}m)");
             return; // 一時停止中は移動処理をスキップ
         }
-        // 追い越されそうな場合：速度UP
-        else if (distanceFromUser < MinDistanceFromUser)
+        // 追い越されそうな場合：速度UP（デモ用：時刻順守モードでは無効化）
+        else if (distanceFromUser < MinDistanceFromUser && _currentMode != NavigationMode.OnTime)
         {
             // 速度を一時的にブースト（OnTimeモードの速度計算より優先）
             float boostedSpeed = _baseSpeed * SpeedBoostMultiplier;
@@ -1333,6 +1336,9 @@ public class ARNavigationManager : MonoBehaviour
             
             // アニメーション速度も連動
             UpdateAnimationSpeed();
+            
+            // ルート情報を更新
+            UpdateRouteInfo();
             
             // デバッグログ（毎フレーム確認用）
             Debug.Log($"[Navigation] ⚡ Speed boost active! - User distance: {distanceFromUser:F1}m (threshold: {MinDistanceFromUser:F1}m), Boosted speed: {_moveSpeed:F1}m/s (base: {_baseSpeed:F1}m/s, multiplier: {SpeedBoostMultiplier}x)");
@@ -1344,6 +1350,8 @@ public class ARNavigationManager : MonoBehaviour
             if (_currentMode == NavigationMode.OnTime)
             {
                 RecalculateSpeedForOnTimeMode();
+                // ルート情報を更新
+                UpdateRouteInfo();
                 // 5秒ごとにログ出力
                 if (Time.frameCount % 300 == 0)
                 {
@@ -1353,6 +1361,8 @@ public class ARNavigationManager : MonoBehaviour
             else
             {
                 _moveSpeed = _baseSpeed; // 通常速度に戻す
+                // ルート情報を更新
+                UpdateRouteInfo();
             }
             
             // アニメーション速度を更新

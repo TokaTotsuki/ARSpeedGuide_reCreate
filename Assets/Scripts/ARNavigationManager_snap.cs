@@ -1,0 +1,1468 @@
+// ARNavigationManager.cs (Step 2: Find Place & Get Route)
+using System.Threading.Tasks;
+using System.Collections;
+using System.Collections.Generic; // Listを使用するために追加
+using UnityEngine;
+using UnityEngine.UI;
+using Newtonsoft.Json;
+using Google.XR.ARCoreExtensions; // ARCore Extensionsを追加
+using UnityEngine.XR.ARFoundation;
+using UnityEngine.XR.ARSubsystems;
+using Unity.XR.CoreUtils; // XROriginのため
+using TMPro; // TextMeshProの名前空間を追加
+
+public class ARNavigationManager_snap : MonoBehaviour
+{
+    [Header("AR Components")]
+    public AREarthManager EarthManager;
+    public ARAnchorManager AnchorManager; // アンカーを管理するために追加
+    [Header("Route Visualization")]
+    public GameObject AnchorPrefab; // 経路上のポイントを示すためのプレハブ
+    public GameObject LineObject; // LineRendererを持つGameObject
+
+    [Header("UI Elements")]
+    public TMP_InputField DestinationInputField; // TMP_InputFieldに変更
+    public Button NavigateButton;
+    public Button StartMovementButton; // 移動開始ボタン
+    public TMP_InputField SpeedInputField; // 移動速度入力フィールド
+    public TMP_InputField DurationInputField; // 所要時間入力フィールド
+    public TMP_Text StatusText; // TMP_Textに変更
+    public TMP_Text RouteInfoText; // ルート情報表示用
+    public TMP_Dropdown ModeDropdown; // ナビゲーションモード選択用
+    
+    [Header("Sidewalk Snapping")]
+    [Tooltip("PLATEAUの歩道スナップ機能。同じGameObjectにSidewalkSnapper_fromJSONをアタッチしてセット")]
+    public SidewalkSnapper_fromJSON SidewalkSnapper;
+    [Tooltip("オフにするとスナップを無効化して元の経路を使用（デバッグ用）")]
+    public bool EnableSidewalkSnapping = true;
+
+    [Header("Navigation Settings")]
+    public float MaxDistanceFromUser = 10.0f; // ユーザーから離れすぎと判断する距離（メートル）
+    public float ResumeDistanceFromUser = 6.0f; // 一時停止後に移動を再開する距離（メートル）
+    public float MinDistanceFromUser = 3.0f; // ユーザーに追い越されそうと判断する距離（メートル）
+    public float SpeedBoostMultiplier = 2.0f; // 追い越され防止時の速度倍率
+    public float BaseWalkAnimationSpeed = 1.2f; // アニメーション速度の基準となる移動速度（m/s）
+
+    // 検索結果を保持する変数
+    private NewPlace _foundPlace;
+    private ARGeospatialAnchor _currentLocationAnchor; // 現在地を示すアンカーを保持する変数
+    private GameObject _currentLocationCharacter; // 現在地に配置された初期キャラクターオブジェクト
+    private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
+    private LineRenderer _lineRenderer; // LineRendererコンポーネント
+    private Material _lineMaterial; // LineRenderer用のマテリアル
+    [Header("Line Settings")]
+    public float LineTextureScale = 1.5f; // テクスチャのタイリングスケール（矢印の密度）
+
+    // 移動システム関連
+    private List<Vector3> _routePoints = new List<Vector3>(); // ルートのワールド座標ポイント
+    private bool _isMoving = false; // 移動中フラグ
+    private float _currentRouteProgress = 0f; // ルート進行度 (0.0-1.0)
+    private float _moveSpeed = 1.0f; // 移動速度 (m/s)
+    private int _routeDistanceMeters = 0; // ルート総距離
+    private string _routeDuration = ""; // 推定移動時間
+    private GameObject _movingPrefab; // 移動中のプレハブオブジェクト
+    private Animator _movingAnimator; // 移動用プレハブのAnimator（任意）
+    
+    // ナビゲーションモード関連
+    private NavigationMode _currentMode = NavigationMode.Guide; // 現在のモード
+    private bool _isPaused = false; // 一時停止中フラグ
+    private float _baseSpeed = 1.0f; // 基本移動速度（モード切替時の基準）
+    private System.DateTime _plannedArrivalTime; // 予定到着時刻（OnTimeモード用）
+    private int _pausedTimeSeconds = 0; // 一時停止の累積時間（秒）
+    private float _pauseStartTime = 0f; // 一時停止開始時のTime.time
+    private LastManualInput _lastManualInput = LastManualInput.None; // 最後に変更された入力
+    
+
+    private void Start()
+    {
+        // ボタンにクリックイベントを登録
+        NavigateButton.onClick.AddListener(OnNavigateButtonClick);
+        StartMovementButton.onClick.AddListener(OnStartMovementClick);
+
+        // 初期UI状態設定
+        StartMovementButton.interactable = false;
+        SpeedInputField.text = "1.0 m/s"; // デフォルト速度
+        if (DurationInputField != null)
+        {
+            DurationInputField.text = "0:00"; // デフォルト時間
+        }
+        
+        // 速度入力フィールドの変更イベントを登録（入力完了時のみ）
+        SpeedInputField.onEndEdit.AddListener(OnSpeedChanged);
+        
+        // 所要時間入力フィールドの変更イベントを登録（入力完了時のみ）
+        if (DurationInputField != null)
+        {
+            DurationInputField.onEndEdit.AddListener(OnDurationChanged);
+        }
+        
+        // モード選択UIの初期化
+        if (ModeDropdown != null)
+        {
+            ModeDropdown.ClearOptions();
+            ModeDropdown.AddOptions(new System.Collections.Generic.List<string> { "道案内モード", "時間厳守モード" });
+            ModeDropdown.value = 0; // デフォルトはGuideモード
+            ModeDropdown.onValueChanged.AddListener(OnModeChanged);
+        }
+
+        // LineRendererの初期化
+        if (LineObject != null)
+        {
+            _lineRenderer = LineObject.GetComponent<LineRenderer>();
+            if (_lineRenderer == null)
+            {
+                Debug.LogError("LineObjectにLineRendererコンポーネントがありません。");
+            }
+            else
+            {
+                // LineRenderer用のマテリアルを作成（矢羽根柄の点線用）
+                _lineMaterial = new Material(Shader.Find("Unlit/Transparent"));
+                
+                // 矢羽根柄のテクスチャを生成
+                Texture2D arrowTexture = CreateArrowDashedTexture(256, 64);
+                _lineMaterial.mainTexture = arrowTexture;
+                _lineMaterial.mainTextureScale = new Vector2(LineTextureScale, 1);
+                _lineMaterial.color = Color.white;
+                
+                _lineRenderer.material = _lineMaterial;
+                _lineRenderer.textureMode = LineTextureMode.Tile; // タイルモードに設定
+                _lineRenderer.positionCount = 0;
+                Debug.Log("[LineRenderer] Material initialized with arrow dashed pattern.");
+            }
+        }
+        else
+        {
+            Debug.LogError("LineObjectが設定されていません。");
+        }
+        
+        // AR Occlusion Managerの診断
+        CheckOcclusionManager();
+    }
+    
+    /// <summary>
+    /// AR Occlusion Managerの設定を確認
+    /// </summary>
+    private void CheckOcclusionManager()
+    {
+        var occlusionManager = FindObjectOfType<AROcclusionManager>();
+        if (occlusionManager != null)
+        {
+            Debug.Log($"[Occlusion] AROcclusionManager found. RequestedEnvironmentDepthMode: {occlusionManager.requestedEnvironmentDepthMode}");
+            Debug.Log($"[Occlusion] CurrentEnvironmentDepthMode: {occlusionManager.currentEnvironmentDepthMode}");
+            
+            // Subsystemが存在する場合、サポート情報を表示
+            if (occlusionManager.subsystem != null)
+            {
+                Debug.Log($"[Occlusion] Subsystem running: {occlusionManager.subsystem.running}");
+            }
+        }
+        else
+        {
+            Debug.LogWarning("[Occlusion] AROcclusionManager not found in scene. Add it to XR Origin for occlusion support.");
+        }
+        
+        // AR Streetscape Geometry Managerの確認（Occlusion用に必要）
+        var streetscapeManager = FindObjectOfType<ARStreetscapeGeometryManager>();
+        if (streetscapeManager != null)
+        {
+            Debug.Log("[Occlusion] ARStreetscapeGeometryManager found - required for building/terrain occlusion.");
+        }
+        else
+        {
+            Debug.LogWarning("[Occlusion] ARStreetscapeGeometryManager NOT FOUND! This is required for proper occlusion.");
+            Debug.LogWarning("[Occlusion] Please add ARStreetscapeGeometryManager component to XR Origin.");
+            Debug.LogWarning("[Occlusion] Reference: https://tech.fusic.co.jp/posts/2024-03-01-unity-arcore-geospatial-api/ section 5.1");
+        }
+    }
+
+    private void Update()
+    {
+        // ルートアンカーがあれば、毎フレームLineRendererを更新
+        UpdateLineRenderer();
+        
+        // 移動システムの更新
+        if (_isMoving && _movingPrefab != null && _routePoints.Count > 1)
+        {
+            UpdateMovement();
+        }
+        
+        // デバッグ: 現在地アンカーの位置を定期的にログ出力（5秒ごと）
+        if (_currentLocationAnchor != null && Time.frameCount % 300 == 0)
+        {
+            Debug.Log($"[Debug] Current Location Anchor World Position: {_currentLocationAnchor.transform.position}");
+            
+            // アンカーの親や座標系の確認
+            Debug.Log($"[Debug] Anchor Parent: {(_currentLocationAnchor.transform.parent != null ? _currentLocationAnchor.transform.parent.name : "None")}");
+            Debug.Log($"[Debug] Anchor TrackingState: {_currentLocationAnchor.trackingState}");
+            
+            var pose = EarthManager.CameraGeospatialPose;
+            Debug.Log($"[Debug] Camera Geospatial Pose - Lat: {pose.Latitude:F6}, Lng: {pose.Longitude:F6}, Tracking: {EarthManager.EarthTrackingState}");
+            
+            // カメラの位置と回転
+            var camera = Camera.main;
+            Debug.Log($"[Debug] Camera World Position: {camera.transform.position}, Rotation: {camera.transform.eulerAngles}");
+            Debug.Log($"[Debug] Camera Parent: {(camera.transform.parent != null ? camera.transform.parent.name : "None")}");
+            
+            // カメラからの相対位置を計算
+            Vector3 relativePos = _currentLocationAnchor.transform.position - camera.transform.position;
+            Vector3 cameraForward = camera.transform.forward;
+            float angle = Vector3.Angle(cameraForward, relativePos);
+            Debug.Log($"[Debug] Anchor relative to camera: Distance={relativePos.magnitude:F1}m, Angle={angle:F1}°, Direction={(relativePos.x > 0 ? "Right" : "Left")}/{(relativePos.z > 0 ? "Forward" : "Back")}");
+            
+            // 重要: アンカーが固定されているかの追加確認
+            Debug.Log($"[World Fix Check] Anchor world position should remain constant when camera moves");
+        }
+        
+        // デバッグ: 最初のルートアンカーの視認性チェック（10秒ごと）
+        if (_routeAnchors != null && _routeAnchors.Count > 0 && Time.frameCount % 600 == 0)
+        {
+            var firstAnchor = _routeAnchors[0];
+            Vector3 relativePos = firstAnchor.transform.position - Camera.main.transform.position;
+            Vector3 cameraForward = Camera.main.transform.forward;
+            float angle = Vector3.Angle(cameraForward, relativePos);
+            bool inView = angle < 60f; // カメラ視野角内かチェック（仮定: 60度）
+            Debug.Log($"[Debug] First route anchor: Distance={relativePos.magnitude:F1}m, Angle={angle:F1}°, InView={inView}, Position={firstAnchor.transform.position}");
+        }
+    }
+
+    /// <summary>
+    /// ナビゲーション開始ボタンがクリックされたときの処理
+    /// </summary>
+    private void OnNavigateButtonClick()
+    {
+        string destination = DestinationInputField.text;
+        if (string.IsNullOrEmpty(destination))
+        {
+            SetStatusText("目的地を入力してください。");
+            return;
+        }
+
+        // Geospatial状態の事前チェック
+        if (EarthManager != null)
+        {
+            Debug.Log($"[PreCheck] EarthState: {EarthManager.EarthState}, TrackingState: {EarthManager.EarthTrackingState}");
+            var pose = EarthManager.CameraGeospatialPose;
+            Debug.Log($"[PreCheck] Current Pose - Lat: {pose.Latitude:F6}, Lng: {pose.Longitude:F6}, Accuracy: {pose.HorizontalAccuracy}m");
+        }
+
+        // 非同期でナビゲーション処理を開始
+        StartCoroutine(StartNavigationFlow(destination));
+    }
+
+    /// <summary>
+    /// 場所検索からルート取得までの一連の流れを処理します。
+    /// </summary>
+    private IEnumerator StartNavigationFlow(string searchText)
+    {
+        // Step 1: 場所を検索
+        var findPlaceTask = FindPlace(searchText);
+        yield return new WaitUntil(() => findPlaceTask.IsCompleted);
+        _foundPlace = findPlaceTask.Result;
+
+        if (_foundPlace == null)
+        {
+            // エラーメッセージはFindPlace内で設定される
+            yield break;
+        }
+
+        // Step 2: ルートを取得
+        yield return StartCoroutine(GetRouteAndLog(_foundPlace));
+    }
+
+    /// <summary>
+    /// Places API (New) を使用して場所を検索します。
+    /// </summary>
+    private async Task<NewPlace> FindPlace(string searchText)
+    {
+        SetStatusText($"「{searchText}」を検索中...");
+
+        const string url = "https://places.googleapis.com/v1/places:searchText";
+        string requestBody = $"{{\"textQuery\": \"{searchText}\"}}";
+        const string fieldMask = "places.id,places.displayName,places.location";
+
+        string jsonResponse = await GoogleApiHelper.SendPostRequest(url, requestBody, fieldMask);
+
+        if (string.IsNullOrEmpty(jsonResponse))
+        {
+            SetStatusText("APIからの応答がありませんでした。");
+            return null;
+        }
+
+        try
+        {
+            var searchResponse = JsonConvert.DeserializeObject<NewPlaceSearchResponse>(jsonResponse);
+            if (searchResponse.places != null && searchResponse.places.Count > 0)
+            {
+                var firstPlace = searchResponse.places[0];
+                string successMessage = $"場所を発見: {firstPlace.displayName.text}\n" +
+                                      $"ID: {firstPlace.id}\n" +
+                                      $"緯度: {firstPlace.location.latitude}, 経度: {firstPlace.location.longitude}";
+                SetStatusText(successMessage);
+                return firstPlace;
+            }
+            else
+            {
+                SetStatusText("有効な場所が見つかりませんでした。");
+                return null;
+            }
+        }
+        catch (System.Exception ex)
+        {
+            SetStatusText($"JSONの解析に失敗しました: {ex.Message}");
+            Debug.LogError($"[JSON Error] Failed to deserialize place search response: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Routes API を使用してルートを取得し、結果をログに出力します。
+    /// </summary>
+    private IEnumerator GetRouteAndLog(NewPlace destinationPlace)
+    {
+        SetStatusText("ルートを検索中...\n(トラッキング状態を確認中)");
+
+        // [Debug] EarthManagerのnullチェック
+        if (EarthManager == null)
+        {
+            SetStatusText("エラー: EarthManagerが設定されていません。");
+            Debug.LogError("[Error] EarthManager is not set in the inspector.");
+            yield break;
+        }
+
+        // ARSessionがトラッキング状態になるまで待機
+        while (ARSession.state != ARSessionState.SessionTracking)
+        {
+            SetStatusText($"ARセッションの準備を待っています... 状態: {ARSession.state}");
+            yield return null;
+        }
+
+        // Geospatialモードがプロジェクト設定で有効になっているか確認
+        var arCoreExtensions = FindObjectOfType<ARCoreExtensions>();
+        if (arCoreExtensions == null)
+        {
+            SetStatusText("エラー: ARCoreExtensionsコンポーネントがシーンに見つかりません。");
+            Debug.LogError("[Error] ARCoreExtensions component not found in scene.");
+            yield break;
+        }
+
+        if (arCoreExtensions.ARCoreExtensionsConfig.GeospatialMode == GeospatialMode.Disabled)
+        {
+            SetStatusText("エラー: Geospatialモードが無効です。\n[Project Settings] > [XR] > [ARCore Extensions]で有効にしてください。");
+            Debug.LogError("[Error] Geospatial mode is disabled in ARCoreExtensionsConfig.");
+            yield break;
+        }
+
+        // EarthManagerがEnabledになるまで待機 (内部初期化エラーをハンドル)
+        float earthManagerCheckTimeout = 10.0f;
+        float earthManagerTimer = 0.0f;
+        bool isEarthManagerReady = false;
+
+        while (earthManagerTimer < earthManagerCheckTimeout)
+        {
+            earthManagerTimer += Time.deltaTime;
+            if (EarthManager.EarthState == EarthState.Enabled)
+            {
+                isEarthManagerReady = true;
+                break; // 準備完了
+            }
+            
+            // 1秒ごとに状態を更新
+            if (Mathf.FloorToInt(earthManagerTimer) != Mathf.FloorToInt(earthManagerTimer - Time.deltaTime))
+            {
+                SetStatusText($"EarthManagerの準備を待っています... ({Mathf.FloorToInt(earthManagerCheckTimeout - earthManagerTimer)}秒)");
+            }
+
+            yield return null;
+        }
+
+        if (!isEarthManagerReady)
+        {
+            SetStatusText($"Geospatialモードの有効化に失敗しました。状態: {EarthManager.EarthState}");
+            Debug.LogError($"[Error] EarthManager is not enabled. State: {EarthManager.EarthState}");
+            
+            // 詳細な診断情報を出力
+            var arCoreExtensionsComponent = FindObjectOfType<ARCoreExtensions>();
+            if (arCoreExtensionsComponent != null && arCoreExtensionsComponent.ARCoreExtensionsConfig != null)
+            {
+                Debug.LogError($"[Diagnostic] Geospatial Mode: {arCoreExtensionsComponent.ARCoreExtensionsConfig.GeospatialMode}");
+                Debug.LogError($"[Diagnostic] Cloud Anchor Mode: {arCoreExtensionsComponent.ARCoreExtensionsConfig.CloudAnchorMode}");
+                Debug.LogError($"[Diagnostic] API Key in config exists: {arCoreExtensionsComponent.ARCoreExtensionsConfig != null}");
+            }
+            else
+            {
+                Debug.LogError("[Diagnostic] ARCoreExtensionsConfig is null!");
+            }
+            
+            // ネットワーク接続確認
+            Debug.LogError($"[Diagnostic] Internet Reachability: {Application.internetReachability}");
+            
+            yield break;
+        }
+
+        // EarthManagerのトラッキング状態が 'Tracking' になるまで最大10秒待機
+        float timeout = 10.0f;
+        float timer = 0.0f;
+        while (EarthManager.EarthTrackingState != TrackingState.Tracking)
+        {
+            timer += Time.deltaTime;
+
+            // HACK: ループ内の状態を毎フレームログに出力してデバッグ
+            Debug.Log($"[Debug] Checking Tracking State... Timer: {timer:F2}s, State: {EarthManager.EarthTrackingState}");
+
+            if (timer > timeout)
+            {
+                SetStatusText($"現在地の取得に失敗。\nタイムアウトしました。\n現在のトラッキング状態: {EarthManager.EarthTrackingState}");
+                yield break;
+            }
+
+            // 1秒ごとに状態を更新
+            if (Mathf.FloorToInt(timer) != Mathf.FloorToInt(timer - Time.deltaTime))
+            {
+                SetStatusText($"トラッキング状態を確認中... ({Mathf.FloorToInt(timeout - timer)}秒)\n状態: {EarthManager.EarthTrackingState}");
+            }
+
+            yield return null; // 1フレーム待機
+        }
+
+
+        SetStatusText("ルートを検索中...\n(現在地の精度を向上中)");
+
+        // 現在地の精度が目標値 (20m) に達するまで最大15秒待機
+        const float accuracyGoal = 20.0f;
+        const float accuracyTimeout = 15.0f;
+        float accuracyTimer = 0.0f;
+        GeospatialPose currentPose = EarthManager.CameraGeospatialPose;
+
+        while (currentPose.HorizontalAccuracy > accuracyGoal || currentPose.HorizontalAccuracy == 0)
+        {
+            accuracyTimer += Time.deltaTime;
+            if (accuracyTimer > accuracyTimeout)
+            {
+                SetStatusText($"現在地の精度が不十分です。\nタイムアウトしました (15秒).\n現在の水平精度: {currentPose.HorizontalAccuracy:F1}m");
+                Debug.LogWarning($"[Warning] Low horizontal accuracy after timeout: {currentPose.HorizontalAccuracy}");
+                yield break;
+            }
+
+            // 1秒ごとに状態を更新
+            if (Mathf.FloorToInt(accuracyTimer) != Mathf.FloorToInt(accuracyTimer - Time.deltaTime))
+            {
+                SetStatusText($"現在地の精度を向上中... ({Mathf.FloorToInt(accuracyTimeout - accuracyTimer)}秒)\n現在の水平精度: {currentPose.HorizontalAccuracy:F1}m");
+            }
+
+            yield return null; // 1フレーム待機
+            currentPose = EarthManager.CameraGeospatialPose; // ポーズを更新
+        }
+
+        SetStatusText($"現在地の取得に成功！\n水平精度: {currentPose.HorizontalAccuracy:F1}m");
+        Debug.Log($"[Geospatial] Current Position - Lat: {currentPose.Latitude}, Lng: {currentPose.Longitude}, Alt: {currentPose.Altitude}");
+        Debug.Log($"[Geospatial] Accuracy - Horizontal: {currentPose.HorizontalAccuracy}m, Vertical: {currentPose.VerticalAccuracy}m");
+        Debug.Log($"[Geospatial] Orientation Yaw Accuracy: {currentPose.OrientationYawAccuracy} degrees");
+        Debug.Log($"[EarthManager] Tracking State: {EarthManager.EarthTrackingState}, Earth State: {EarthManager.EarthState}");
+        yield return new WaitForSeconds(1.0f); // ユーザーがメッセージを読めるように少し待機
+
+        const string url = "https://routes.googleapis.com/directions/v2:computeRoutes";
+        const string fieldMask = "routes.polyline.encodedPolyline,routes.distanceMeters,routes.duration";
+
+        // リクエストボディの作成
+        var requestBody = new
+        {
+            origin = new { location = new { latLng = new { latitude = currentPose.Latitude, longitude = currentPose.Longitude } } },
+            destination = new { location = new { latLng = destinationPlace.location } },
+            travelMode = "WALK"
+        };
+        string jsonRequestBody = JsonConvert.SerializeObject(requestBody);
+        
+        SetStatusText("ルートを検索中...\n(APIへリクエスト送信)");
+        
+        // ARSession Originの確認
+        var arSessionOrigin = FindObjectOfType<XROrigin>();
+        Debug.Log($"[AR Debug] XROrigin found: {arSessionOrigin?.name}, Position: {arSessionOrigin?.transform.position}");
+        
+        var postRequestTask = GoogleApiHelper.SendPostRequest(url, jsonRequestBody, fieldMask);
+        yield return new WaitUntil(() => postRequestTask.IsCompleted);
+        string jsonResponse = postRequestTask.Result;
+
+        if (string.IsNullOrEmpty(jsonResponse))
+        {
+            SetStatusText("ルートAPIからの応答がありませんでした。");
+            yield break;
+        }
+
+        NewRouteResponse routeResponse = null;
+        try
+        {
+            routeResponse = JsonConvert.DeserializeObject<NewRouteResponse>(jsonResponse);
+        }
+        catch (System.Exception ex)
+        {
+            SetStatusText($"ルートJSONの解析に失敗: {ex.Message}");
+            Debug.LogError($"[JSON Error] Failed to deserialize route response: {ex.Message}");
+            yield break;
+        }
+
+        if (routeResponse?.routes != null && routeResponse.routes.Count > 0)
+        {
+            var route = routeResponse.routes[0];
+            var encodedPolyline = route.polyline.encodedPolyline;
+            
+            // ルート情報を取得
+            _routeDistanceMeters = route.distanceMeters;
+            _routeDuration = route.duration;
+            
+            // 推定速度を計算（APIから移動時間を取得した場合）
+            float apiEstimatedSpeed = CalculateSpeedFromDuration(_routeDistanceMeters, _routeDuration);
+            _moveSpeed = apiEstimatedSpeed > 0 ? apiEstimatedSpeed : 1.0f; // フォールバック
+            
+            // UI更新
+            UpdateRouteInfo();
+            SpeedInputField.text = $"{_moveSpeed:F1} m/s";
+            
+            // 所要時間フィールドも更新
+            if (DurationInputField != null)
+            {
+                int durationSeconds = ParseDurationToSeconds(_routeDuration);
+                DurationInputField.text = FormatDurationSeconds(durationSeconds);
+            }
+            
+            SetStatusText($"ルートを発見！ 距離: {_routeDistanceMeters}m, 時間: {_routeDuration}");
+
+            // ポリラインをデコードしてARアンカーを設置
+            List<LatLng> decodedPath = DecodePolyline(encodedPolyline);
+            
+            // 現在地を取得してルートの最初に追加
+            GeospatialPose currentLocation = EarthManager.CameraGeospatialPose;
+            LatLng currentLatLng = new LatLng
+            {
+                latitude = currentLocation.Latitude,
+                longitude = currentLocation.Longitude
+            };
+            decodedPath.Insert(0, currentLatLng);
+            Debug.Log($"[Route] Added current location as first point: Lat={currentLatLng.latitude:F6}, Lng={currentLatLng.longitude:F6}");
+            
+            SetStatusText($"{decodedPath.Count}個のポイントからなるルートをAR空間に描画します。");
+            yield return StartCoroutine(DrawRoute(decodedPath));
+
+            Debug.Log($"[Route Success] Encoded Polyline: {encodedPolyline}");
+            Debug.Log($"[Route Info] Distance: {_routeDistanceMeters}m, Duration: {_routeDuration}, Speed: {_moveSpeed:F2}m/s");
+        }
+        else
+        {
+            SetStatusText("有効なルートが見つかりませんでした。");
+        }
+    }
+
+    /// <summary>
+    /// UIのステータステキストを更新します。
+    /// </summary>
+    private void SetStatusText(string message)
+    {
+        Debug.Log(message);
+        if (StatusText != null)
+        {
+            StatusText.text = message;
+        }
+    }
+
+    /// <summary>
+    /// Googleのエンコードされたポリライン文字列を緯度経度のリストにデコードします。
+    /// </summary>
+    /// <param name="encodedPolyline">エンコードされたポリライン文字列</param>
+    /// <returns>デコードされた緯度経度のリスト</returns>
+    public static List<LatLng> DecodePolyline(string encodedPolyline)
+    {
+        if (string.IsNullOrEmpty(encodedPolyline))
+            return new List<LatLng>();
+
+        var poly = new List<LatLng>();
+        int index = 0, len = encodedPolyline.Length;
+        int lat = 0, lng = 0;
+
+        while (index < len)
+        {
+            int b, shift = 0, result = 0;
+            do
+            {
+                b = encodedPolyline[index++] - 63;
+                result |= (b & 0x1f) << shift;
+                shift += 5;
+            } while (b >= 0x20);
+            int dlat = ((result & 1) != 0 ? ~(result >> 1) : (result >> 1));
+            lat += dlat;
+
+            shift = 0;
+            result = 0;
+            do
+            {
+                b = encodedPolyline[index++] - 63;
+                result |= (b & 0x1f) << shift;
+                shift += 5;
+            } while (b >= 0x20);
+            int dlng = ((result & 1) != 0 ? ~(result >> 1) : (result >> 1));
+            lng += dlng;
+
+            poly.Add(new LatLng
+            {
+                latitude = (double)lat / 1e5,
+                longitude = (double)lng / 1e5
+            });
+        }
+        return poly;
+    }
+
+    /// <summary>
+    /// デコードされたルートパスに基づいて、AR空間にアンカーを設置します。
+    /// </summary>
+    /// <param name="routePath">緯度経度のリスト</param>
+    private IEnumerator DrawRoute(List<LatLng> routePath)
+    {
+        if (AnchorPrefab == null)
+        {
+            Debug.LogError("AnchorPrefabが設定されていません。");
+            yield break;
+        }
+        // 既存のアンカーをクリア
+        foreach (var anchor in _routeAnchors)
+        {
+            Destroy(anchor.gameObject);
+        }
+        _routeAnchors.Clear();
+        _routePoints.Clear(); // ルートポイントもクリア
+
+        // LineRendererをリセット
+        if (_lineRenderer != null)
+        {
+            _lineRenderer.positionCount = 0;
+        }
+
+        int totalPoints = routePath.Count;
+        int resolvedCount = 0;
+
+        // パス上の各ポイントにアンカーを作成（並列処理）
+        for (int i = 0; i < routePath.Count; i++)
+        {
+            int index = i; // ローカル変数にコピー
+            bool isCurrentLocation = (index == 0); // 最初のポイントは現在地
+            StartCoroutine(ResolveAndAddAnchor(routePath[index], totalPoints, isCurrentLocation, () => {
+                resolvedCount++;
+                if (resolvedCount == totalPoints)
+                {
+                    // 全アンカー配置完了後にLineRendererを更新
+                    UpdateLineRendererOnce();
+                    int successCount = _routeAnchors.Count;
+                    if (successCount > 0)
+                    {
+                        SetStatusText($"{successCount}個のアンカーをAR空間に配置しました。");
+                        Debug.Log($"[DrawRoute] Successfully created {successCount} anchors.");
+                        
+                        // 移動システムのUI状態を更新
+                        StartMovementButton.interactable = true;
+                        Debug.Log($"[Movement System] Route ready with {_routePoints.Count} points for movement");
+                    }
+                    else
+                    {
+                        SetStatusText("アンカーの作成に失敗しました。ログを確認してください。");
+                        Debug.LogError("[DrawRoute] Failed to create any anchors.");
+                    }
+                }
+            }));
+        }
+        yield break;
+    }
+
+    /// <summary>
+    /// 単一のアンカーを非同期で解決して追加します。
+    /// </summary>
+    private IEnumerator ResolveAndAddAnchor(LatLng point, int totalCount, bool isCurrentLocation, System.Action onComplete)
+    {
+        // 地形データに基づいてアンカーを解決
+        // 高さを地形から0.2m浮かせる（ルートラインの高さ）。Y軸を90度回転（参考実装に合わせる）
+        Quaternion rotation = Quaternion.Euler(0f, 90f, 0f);
+        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 0.2, rotation);
+        yield return promise;
+        var result = promise.Result;
+
+        if (result.TerrainAnchorState == TerrainAnchorState.Success && result.Anchor != null)
+        {
+            // Geospatial Anchorが正しく地理的位置に固定されていることを確認
+            Debug.Log($"[Anchor Debug] Anchor created - TrackingState: {result.Anchor.trackingState}, Position: {result.Anchor.transform.position}");
+            Debug.Log($"[Anchor Debug] Anchor Parent: {(result.Anchor.transform.parent != null ? result.Anchor.transform.parent.name : "None")}");
+            
+            // アンカーを世界座標系のルートに移動（親子関係を解除）
+            Vector3 worldPosition = result.Anchor.transform.position;
+            Quaternion worldRotation = result.Anchor.transform.rotation;
+            result.Anchor.transform.SetParent(null, true);
+            
+            Debug.Log($"[Anchor Fix] Anchor moved to world root. New Parent: {(result.Anchor.transform.parent != null ? result.Anchor.transform.parent.name : "None")}");
+            Debug.Log($"[Anchor Fix] World Position maintained: {result.Anchor.transform.position}");
+            
+            // ワールド座標をルートポイントに追加（歩道スナップを適用）
+            Vector3 anchorPosition = result.Anchor.transform.position;
+            if (EnableSidewalkSnapping && SidewalkSnapper != null)
+            {
+                var snapped = SidewalkSnapper.SnapRoutePoints(new System.Collections.Generic.List<Vector3> { anchorPosition });
+                anchorPosition = snapped[0];
+                Debug.Log($"[SidewalkSnap] Original: {result.Anchor.transform.position}, Snapped: {anchorPosition}");
+            }
+            _routePoints.Add(anchorPosition);
+            
+            // 現在地（最初のポイント）のみプレハブを表示
+            if (isCurrentLocation)
+            {
+                if (AnchorPrefab != null)
+                    {
+                        // Anchorの位置と回転をそのまま使用してプレハブを作成
+                        GameObject anchorObject = Instantiate(AnchorPrefab);
+                        
+                        Debug.Log($"[DrawRoute] Creating initial character - AnchorPrefab: {AnchorPrefab.name}, Active: {anchorObject.activeSelf}");
+                        
+                        // アンカーを親として設定（worldPositionStaysをfalseにして相対位置を保つ）
+                        anchorObject.transform.SetParent(result.Anchor.transform, false);                    // ローカル位置とローカル回転をリセット（アンカーと同じ位置・回転にする）
+                    anchorObject.transform.localPosition = Vector3.zero;
+                    anchorObject.transform.localRotation = Quaternion.identity;
+                    anchorObject.transform.localScale = new Vector3(1.5f, 1.5f, 1.5f);
+                    
+                    // SkinnedMeshRendererのbounds問題を修正（視錐台カリング対策）
+                    var skinnedRenderers = anchorObject.GetComponentsInChildren<SkinnedMeshRenderer>();
+                    foreach (var skinnedRenderer in skinnedRenderers)
+                    {
+                        skinnedRenderer.updateWhenOffscreen = true;
+                    }
+                    
+                    _currentLocationAnchor = result.Anchor;
+                    _currentLocationCharacter = anchorObject; // 初期キャラクターオブジェクトを保存
+                    
+                    // 現在地から次のポイントへの方向を向くように回転
+                    if (_routeAnchors != null && _routeAnchors.Count > 1)
+                    {
+                        Vector3 currentPos = result.Anchor.transform.position;
+                        Vector3 nextPos = _routeAnchors[1].transform.position;
+                        Vector3 direction = nextPos - currentPos;
+                        if (direction.sqrMagnitude > 0.001f)
+                        {
+                            Quaternion targetRotation = Quaternion.LookRotation(direction);
+                            result.Anchor.transform.rotation = targetRotation;
+                        }
+                    }
+                    
+                    // デバッグ: プレハブの詳細情報をログ出力
+                    Debug.Log($"[DrawRoute] Current location anchor created at Lat:{point.latitude:F6}, Lng:{point.longitude:F6}, World Position: {result.Anchor.transform.position}");
+                    Debug.Log($"[Debug] Anchor object active: {anchorObject.activeSelf}, Layer: {anchorObject.layer}, Local Scale: {anchorObject.transform.localScale}");
+                    
+                    // MeshRendererの確認
+                    var renderers = anchorObject.GetComponentsInChildren<MeshRenderer>();
+                    Debug.Log($"[Debug] MeshRenderers found: {renderers.Length}");
+                    foreach (var renderer in renderers)
+                    {
+                        Debug.Log($"[Debug]   - Renderer enabled: {renderer.enabled}, Material: {renderer.material?.name}, Bounds: {renderer.bounds.size}");
+                    }
+                    
+                    // カメラの設定確認
+                    if (Camera.main != null)
+                    {
+                        Debug.Log($"[Debug] Camera - Near: {Camera.main.nearClipPlane}, Far: {Camera.main.farClipPlane}, CullingMask: {Camera.main.cullingMask}");
+                    }
+                }
+                else
+                {
+                    Debug.LogError("[DrawRoute] AnchorPrefab is null!");
+                }
+            }
+            else
+            {
+                // ルート上のアンカーはプレハブを表示しない（LineRendererのみ）
+                Debug.Log($"[DrawRoute] Route anchor created at Lat:{point.latitude:F6}, Lng:{point.longitude:F6}, World Position: {result.Anchor.transform.position}");
+            }
+            
+            _routeAnchors.Add(result.Anchor);
+        }
+        else
+        {
+            Debug.LogWarning($"[DrawRoute] Failed to resolve anchor for point ({point.latitude}, {point.longitude}). Status: {result.TerrainAnchorState}");
+        }
+
+        onComplete?.Invoke();
+    }
+
+    /// <summary>
+    /// LineRendererの頂点位置をアンカーの位置に合わせて更新します（毎フレーム）。
+    /// </summary>
+    private void UpdateLineRenderer()
+    {
+        if (_lineRenderer != null && _routeAnchors != null && _routeAnchors.Count > 1)
+        {
+            // LineRendererの頂点数が正しく設定されているか確認
+            if (_lineRenderer.positionCount != _routeAnchors.Count)
+            {
+                _lineRenderer.positionCount = _routeAnchors.Count;
+            }
+            // 各アンカーの現在のTransform位置でLineRendererの頂点を更新
+            for (int i = 0; i < _routeAnchors.Count; i++)
+            {
+                _lineRenderer.SetPosition(i, _routeAnchors[i].transform.position);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 全アンカー配置完了後に一度だけLineRendererを更新します。
+    /// </summary>
+    private void UpdateLineRendererOnce()
+    {
+        if (_lineRenderer != null && _routeAnchors != null && _routeAnchors.Count > 0)
+        {
+            _lineRenderer.positionCount = _routeAnchors.Count;
+            for (int i = 0; i < _routeAnchors.Count; i++)
+            {
+                _lineRenderer.SetPosition(i, _routeAnchors[i].transform.position);
+            }
+            
+            // デバッグ: LineRendererの詳細情報
+            Debug.Log($"[LineRenderer] Updated with {_routeAnchors.Count} positions.");
+            Debug.Log($"[Debug] LineRenderer - Width: {_lineRenderer.startWidth}, Material: {_lineRenderer.material?.name}, Enabled: {_lineRenderer.enabled}");
+            Debug.Log($"[Debug] LineRenderer - GameObject active: {_lineRenderer.gameObject.activeSelf}, Layer: {_lineRenderer.gameObject.layer}");
+            
+            // 最初と最後のポイントの座標をログ
+            if (_routeAnchors.Count > 1)
+            {
+                Debug.Log($"[Debug] Line start: {_routeAnchors[0].transform.position}, end: {_routeAnchors[_routeAnchors.Count - 1].transform.position}");
+            }
+        }
+        else
+        {
+            if (_lineRenderer == null) Debug.LogError("[LineRenderer] LineRenderer component is null!");
+            if (_routeAnchors == null || _routeAnchors.Count == 0) Debug.LogError("[LineRenderer] No route anchors to draw!");
+        }
+    }
+
+    /// <summary>
+    /// 矢羽根柄の点線テクスチャを生成
+    /// </summary>
+    private Texture2D CreateArrowDashedTexture(int width, int height)
+    {
+        Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
+        texture.wrapMode = TextureWrapMode.Repeat;
+        texture.filterMode = FilterMode.Bilinear;
+        
+        // 背景を透明に
+        Color transparent = new Color(0, 0, 0, 0);
+        Color arrowColor = new Color(0.2f, 0.5f, 1.0f, 1.0f); // 青色
+        
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                texture.SetPixel(x, y, transparent);
+            }
+        }
+        
+        // 矢羽根（シェブロン）パターンを描画
+        int arrowCount = 3; // 3つの矢印を配置
+        int arrowSpacing = width / arrowCount;
+        
+        for (int i = 0; i < arrowCount; i++)
+        {
+            int arrowX = i * arrowSpacing;
+            DrawChevron(texture, arrowX, height / 2, 150, 300, arrowColor);
+        }
+        
+        texture.Apply();
+        return texture;
+    }
+    
+    /// <summary>
+    /// シェブロン（矢印）を描画
+    /// </summary>
+    private void DrawChevron(Texture2D texture, int centerX, int centerY, int width, int height, Color color)
+    {
+        int halfWidth = width / 2;
+        int halfHeight = height / 2;
+        
+        // 右向きシェブロン（>形状）を描画 - X軸を反転して進行方向に合わせる
+        for (int y = -halfHeight; y <= halfHeight; y++)
+        {
+            for (int x = -halfWidth; x <= 0; x++)
+            {
+                // 上半分の斜線（左上から中央へ）
+                if (y < 0 && x <= y && x >= y - 8)
+                {
+                    int px = centerX + x;
+                    int py = centerY + y;
+                    if (px >= 0 && px < texture.width && py >= 0 && py < texture.height)
+                    {
+                        texture.SetPixel(px, py, color);
+                    }
+                }
+                // 下半分の斜線（中央から左下へ）
+                else if (y >= 0 && x <= -y && x >= -y - 8)
+                {
+                    int px = centerX + x;
+                    int py = centerY + y;
+                    if (px >= 0 && px < texture.width && py >= 0 && py < texture.height)
+                    {
+                        texture.SetPixel(px, py, color);
+                    }
+                }
+            }
+        }
+    }
+
+    // ========================================
+    // 移動システム関連メソッド
+    // ========================================
+    
+    /// <summary>
+    /// API時間から速度を計算
+    /// </summary>
+    private float CalculateSpeedFromDuration(int distanceMeters, string duration)
+    {
+        if (string.IsNullOrEmpty(duration) || distanceMeters <= 0) return 0f;
+        
+        // 簡単な例: "300s" のような形式を想定
+        if (duration.EndsWith("s"))
+        {
+            string seconds = duration.Substring(0, duration.Length - 1);
+            if (float.TryParse(seconds, out float durationSeconds) && durationSeconds > 0)
+            {
+                return distanceMeters / durationSeconds; // m/s
+            }
+        }
+        return 0f;
+    }
+    
+    /// <summary>
+    /// duration文字列から秒数を抽出
+    /// </summary>
+    private int ParseDurationToSeconds(string duration)
+    {
+        if (string.IsNullOrEmpty(duration)) return 0;
+        
+        // "300s" のような形式をパース
+        if (duration.EndsWith("s"))
+        {
+            string seconds = duration.Substring(0, duration.Length - 1);
+            if (int.TryParse(seconds, out int durationSeconds))
+            {
+                return durationSeconds;
+            }
+        }
+        return 0;
+    }
+    
+    /// <summary>
+    /// ユーザー（カメラ）とキャラクターの水平距離を取得
+    /// </summary>
+    private float GetDistanceFromUser()
+    {
+        if (_movingPrefab == null || Camera.main == null) return 0f;
+        
+        // Y軸（高さ）を無視した水平距離を計算
+        Vector3 userPos = Camera.main.transform.position;
+        Vector3 characterPos = _movingPrefab.transform.position;
+        
+        userPos.y = 0;
+        characterPos.y = 0;
+        
+        return Vector3.Distance(userPos, characterPos);
+    }
+    
+    /// <summary>
+    /// 現在の移動速度に応じてアニメーション再生速度を更新
+    /// </summary>
+    private void UpdateAnimationSpeed()
+    {
+        if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+        {
+            // 基準速度に対する現在速度の比率でアニメーション速度を調整
+            float animationSpeedMultiplier = _moveSpeed / BaseWalkAnimationSpeed;
+            _movingAnimator.speed = animationSpeedMultiplier;
+            
+            // デバッグ情報（10秒ごと）
+            if (Time.frameCount % 600 == 0)
+            {
+                Debug.Log($"[Animation] Speed adjusted: {animationSpeedMultiplier:F2}x (moveSpeed: {_moveSpeed:F1}m/s, base: {BaseWalkAnimationSpeed:F1}m/s)");
+            }
+        }
+    }
+    
+    /// <summary>
+    /// モード変更時のハンドラー
+    /// </summary>
+    private void OnModeChanged(int modeIndex)
+    {
+        _currentMode = (NavigationMode)modeIndex;
+        Debug.Log($"[Navigation] Mode changed to: {_currentMode}");
+        
+        // OnTimeモードに切り替え時、予定到着時刻を設定
+        if (_currentMode == NavigationMode.OnTime && _isMoving)
+        {
+            int remainingSeconds = ParseDurationToSeconds(_routeDuration) - _pausedTimeSeconds;
+            _plannedArrivalTime = System.DateTime.Now.AddSeconds(remainingSeconds);
+            Debug.Log($"[Navigation] Planned arrival time set to: {_plannedArrivalTime:HH:mm}");
+        }
+    }
+    
+    /// <summary>
+    /// 速度入力フィールド変更時のハンドラー（リアルタイム変更）
+    /// </summary>
+    private void OnSpeedChanged(string speedText)
+    {
+        // 単位を除去してパース
+        string cleanText = speedText.Replace(" m/s", "").Replace("m/s", "").Trim();
+        if (float.TryParse(cleanText, out float inputSpeed) && inputSpeed > 0)
+        {
+            _moveSpeed = inputSpeed;
+            _baseSpeed = inputSpeed; // 基本速度も更新
+            _lastManualInput = LastManualInput.Speed; // 速度が最後に変更された
+            
+            Debug.Log($"[Navigation] Speed changed: {_moveSpeed:F1}m/s (isMoving: {_isMoving})");
+            
+            // 速度から所要時間を再計算してDurationInputFieldを更新
+            if (DurationInputField != null && _routeDistanceMeters > 0)
+            {
+                int calculatedSeconds = Mathf.RoundToInt(_routeDistanceMeters / inputSpeed);
+                DurationInputField.text = FormatDurationSeconds(calculatedSeconds);
+                _routeDuration = $"{calculatedSeconds}s";
+            }
+            
+            // ルート情報を更新
+            UpdateRouteInfo();
+        }
+    }
+    
+    /// <summary>
+    /// 所要時間入力フィールド変更時のハンドラー（リアルタイム変更）
+    /// </summary>
+    private void OnDurationChanged(string durationText)
+    {
+        // "分:秒"形式をパース（例："5:30" → 330秒）
+        int seconds = ParseDurationFromInput(durationText);
+        if (seconds > 0 && _routeDistanceMeters > 0)
+        {
+            // 所要時間から速度を再計算
+            float calculatedSpeed = (float)_routeDistanceMeters / seconds;
+            _moveSpeed = calculatedSpeed;
+            _baseSpeed = calculatedSpeed;
+            _routeDuration = $"{seconds}s";
+            _lastManualInput = LastManualInput.Duration; // 時間が最後に変更された
+            
+            Debug.Log($"[Navigation] Duration changed: {seconds}s, calculated speed: {calculatedSpeed:F1}m/s (isMoving: {_isMoving})");
+            
+            // 速度フィールドを更新
+            SpeedInputField.text = $"{calculatedSpeed:F1} m/s";
+            
+            // ルート情報を更新
+            UpdateRouteInfo();
+        }
+    }
+    
+    /// <summary>
+    /// 秒数を"分:秒"形式にフォーマット
+    /// </summary>
+    private string FormatDurationSeconds(int totalSeconds)
+    {
+        int minutes = totalSeconds / 60;
+        int seconds = totalSeconds % 60;
+        return $"{minutes}:{seconds:D2}";
+    }
+    
+    /// <summary>
+    /// "分:秒"形式の文字列を秒数にパース
+    /// </summary>
+    private int ParseDurationFromInput(string durationText)
+    {
+        try
+        {
+            string[] parts = durationText.Split(':');
+            if (parts.Length == 2)
+            {
+                if (int.TryParse(parts[0], out int minutes) && int.TryParse(parts[1], out int seconds))
+                {
+                    return minutes * 60 + seconds;
+                }
+            }
+            // "秒"のみの入力も受け付ける
+            else if (int.TryParse(durationText, out int totalSeconds))
+            {
+                return totalSeconds;
+            }
+        }
+        catch
+        {
+            // パース失敗時は0を返す
+        }
+        return 0;
+    }
+    
+    /// <summary>
+    /// OnTimeモード用：到着時刻を維持するための速度を再計算
+    /// </summary>
+    private void RecalculateSpeedForOnTimeMode()
+    {
+        if (_routeAnchors == null || _routeAnchors.Count < 2) return;
+        
+        // 残り距離を計算
+        List<Vector3> currentRoutePoints = new List<Vector3>();
+        for (int i = 0; i < _routeAnchors.Count; i++)
+        {
+            currentRoutePoints.Add(_routeAnchors[i].transform.position);
+        }
+        
+        float totalDistance = 0f;
+        for (int i = 0; i < currentRoutePoints.Count - 1; i++)
+        {
+            totalDistance += Vector3.Distance(currentRoutePoints[i], currentRoutePoints[i + 1]);
+        }
+        
+        float remainingDistance = totalDistance * (1.0f - _currentRouteProgress);
+        
+        // 予定到着時刻までの残り時間
+        float remainingSeconds = (float)(_plannedArrivalTime - System.DateTime.Now).TotalSeconds;
+        
+        if (remainingSeconds > 0)
+        {
+            // 必要な速度 = 残り距離 / 残り時間
+            float requiredSpeed = remainingDistance / remainingSeconds;
+            _moveSpeed = Mathf.Max(requiredSpeed, _baseSpeed); // 最低でも基本速度は維持
+            
+            Debug.Log($"[Navigation] Speed recalculated - Remaining: {remainingDistance:F0}m in {remainingSeconds:F0}s, Required: {requiredSpeed:F1}m/s, Applied: {_moveSpeed:F1}m/s (base: {_baseSpeed:F1}m/s)");
+        }
+    }
+    
+    /// <summary>
+    /// ルート情報UIの更新
+    /// </summary>
+    private void UpdateRouteInfo()
+    {
+        if (RouteInfoText != null)
+        {
+            float distanceKm = _routeDistanceMeters / 1000f;
+            
+            // モード別の到着予定時刻を計算
+            int durationSeconds = ParseDurationToSeconds(_routeDuration);
+            System.DateTime estimatedArrival;
+            
+            if (_currentMode == NavigationMode.OnTime && _isMoving)
+            {
+                // OnTimeモード：予定到着時刻を維持
+                estimatedArrival = _plannedArrivalTime;
+            }
+            else
+            {
+                // Guideモード：一時停止時間を考慮して到着時刻を遅らせる
+                estimatedArrival = System.DateTime.Now.AddSeconds(durationSeconds + _pausedTimeSeconds);
+            }
+            
+            string arrivalTime = estimatedArrival.ToString("HH:mm");
+            
+            // 移動時間を分単位で表示（見やすく）
+            int totalSeconds = durationSeconds + _pausedTimeSeconds;
+            int minutes = totalSeconds / 60;
+            int seconds = totalSeconds % 60;
+            string durationDisplay = minutes > 0 ? $"{minutes}分{seconds}秒" : $"{seconds}秒";
+            
+            // モード表示
+            string modeText = _currentMode == NavigationMode.Guide ? "道案内" : "時間厳守";
+            
+            RouteInfoText.text = $"モード: {modeText}\n" +
+                                 $"距離: {distanceKm:F2}km\n" +
+                                 $"時間: {durationDisplay}\n" +
+                                 $"到着予定: {arrivalTime}\n" +
+                                 $"速度: {_moveSpeed:F1}m/s";
+        }
+    }
+    
+    /// <summary>
+    /// 移動開始ボタンクリック
+    /// </summary>
+    private void OnStartMovementClick()
+    {
+        if (_routeAnchors == null || _routeAnchors.Count < 2)
+        {
+            SetStatusText("移動用のルートが準備されていません。");
+            return;
+        }
+        
+        // 入力フィールドから速度を取得（単位を除去してからパース）
+        string speedText = SpeedInputField.text.Replace(" m/s", "").Replace("m/s", "").Trim();
+        if (float.TryParse(speedText, out float inputSpeed) && inputSpeed > 0)
+        {
+            _moveSpeed = inputSpeed;
+            _baseSpeed = inputSpeed; // 基本速度として保存
+        }
+        
+        _isMoving = true;
+        _currentRouteProgress = 0f;
+        _isPaused = false; // 一時停止フラグをリセット
+        _pausedTimeSeconds = 0; // 累積停止時間をリセット
+        
+        // 予定到着時刻を設定（OnTimeモード用）
+        int durationSeconds = ParseDurationToSeconds(_routeDuration);
+        _plannedArrivalTime = System.DateTime.Now.AddSeconds(durationSeconds);
+        
+        // 移動用プレハブを最初のアンカー位置に作成
+        if (_routeAnchors.Count > 0 && AnchorPrefab != null)
+        {
+            if (_movingPrefab != null) Destroy(_movingPrefab);
+            
+            // 最初のアンカー（現在地）の位置に配置
+            Vector3 startPosition = _routeAnchors[0].transform.position;
+            _movingPrefab = Instantiate(AnchorPrefab, startPosition, Quaternion.identity);
+            _movingPrefab.name = "MovingPrefab";
+            _movingPrefab.transform.localScale = new Vector3(1.5f, 1.5f, 1.5f);
+            
+            // SkinnedMeshRendererのbounds問題を修正（視錐台カリング対策）
+            var skinnedRenderers = _movingPrefab.GetComponentsInChildren<SkinnedMeshRenderer>();
+            foreach (var skinnedRenderer in skinnedRenderers)
+            {
+                skinnedRenderer.updateWhenOffscreen = true;
+            }
+            
+            Debug.Log($"[Movement] MovingPrefab created - Active: {_movingPrefab.activeSelf}, Position: {_movingPrefab.transform.position}, Scale: {_movingPrefab.transform.localScale}");
+            
+            // MeshRendererの確認
+            var renderers = _movingPrefab.GetComponentsInChildren<MeshRenderer>();
+            Debug.Log($"[Movement] MeshRenderers found: {renderers.Length}");
+            foreach (var renderer in renderers)
+            {
+                Debug.Log($"[Movement]   - Renderer: {renderer.gameObject.name}, Enabled: {renderer.enabled}, Active: {renderer.gameObject.activeSelf}");
+            }
+
+            // Animator取得（子階層も検索）
+            _movingAnimator = _movingPrefab.GetComponentInChildren<Animator>();
+            if (_movingAnimator != null)
+            {
+                if (_movingAnimator.runtimeAnimatorController == null)
+                {
+                    Debug.LogWarning("[Movement] Animator found but Controller is missing");
+                }
+                else
+                {
+                    // パラメータ IsWalking が存在する前提でON
+                    _movingAnimator.SetBool("IsWalking", true);
+                    
+                    // 初期アニメーション速度を設定
+                    UpdateAnimationSpeed();
+                    
+                    Debug.Log("[Movement] Animator controller active, IsWalking=true");
+                }
+            }
+            else
+            {
+                Debug.LogWarning("[Movement] Animator not found on moving prefab");
+            }
+            
+            // 元の現在地キャラクターを非表示（分身を防ぐ）
+            if (_currentLocationCharacter != null)
+            {
+                _currentLocationCharacter.SetActive(false);
+                Debug.Log("[Movement] Initial character hidden to prevent duplication");
+            }
+            
+            Debug.Log($"[Movement] Moving prefab created at start position: {startPosition}");
+        }
+        
+        StartMovementButton.interactable = false;
+        SetStatusText($"移動開始！速度: {_moveSpeed:F1}m/s");
+        
+        Debug.Log($"[Movement] Started movement with speed {_moveSpeed:F1}m/s, Route has {_routeAnchors.Count} anchors");
+    }
+    
+    
+    /// <summary>
+    /// 移動システムの毎フレーム更新
+    /// </summary>
+    private void UpdateMovement()
+    {
+        if (_routeAnchors == null || _routeAnchors.Count < 2) return;
+        
+        // ユーザーとキャラクターの距離を監視
+        float distanceFromUser = GetDistanceFromUser();
+        
+        // 一時停止中の場合：ResumeDistanceまで近づかないと再開しない（ヒステリシス）
+        if (_isPaused)
+        {
+            if (distanceFromUser <= ResumeDistanceFromUser)
+            {
+                // 一時停止時間を累積
+                float pauseDuration = Time.time - _pauseStartTime;
+                _pausedTimeSeconds += Mathf.RoundToInt(pauseDuration);
+                
+                _isPaused = false;
+                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+                {
+                    _movingAnimator.SetBool("IsWalking", true);
+                }
+                Debug.Log($"[Navigation] Character resumed - User distance: {distanceFromUser:F1}m (threshold: {ResumeDistanceFromUser:F1}m)");
+                
+                // OnTimeモードの場合、到着時刻を維持するために速度を再計算
+                if (_currentMode == NavigationMode.OnTime)
+                {
+                    RecalculateSpeedForOnTimeMode();
+                }
+                
+                // アニメーション速度を更新
+                UpdateAnimationSpeed();
+            }
+            else
+            {
+                // まだ遠いので一時停止継続
+                return; // 移動処理をスキップ
+            }
+        }
+        // 通常動作中：離れすぎたら一時停止
+        else if (distanceFromUser > MaxDistanceFromUser)
+        {
+            _isPaused = true;
+            _pauseStartTime = Time.time; // 一時停止開始時刻を記録
+            if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+            {
+                _movingAnimator.SetBool("IsWalking", false);
+            }
+            Debug.Log($"[Navigation] Character paused - User too far: {distanceFromUser:F1}m (threshold: {MaxDistanceFromUser:F1}m)");
+            return; // 一時停止中は移動処理をスキップ
+        }
+        // 追い越されそうな場合：速度UP（デモ用：時刻順守モードでは無効化）
+        else if (distanceFromUser < MinDistanceFromUser && _currentMode != NavigationMode.OnTime)
+        {
+            // 速度を一時的にブースト（OnTimeモードの速度計算より優先）
+            float boostedSpeed = _baseSpeed * SpeedBoostMultiplier;
+            _moveSpeed = boostedSpeed;
+            
+            // アニメーション速度も連動
+            UpdateAnimationSpeed();
+            
+            // ルート情報を更新
+            UpdateRouteInfo();
+            
+            // デバッグログ（毎フレーム確認用）
+            Debug.Log($"[Navigation] ⚡ Speed boost active! - User distance: {distanceFromUser:F1}m (threshold: {MinDistanceFromUser:F1}m), Boosted speed: {_moveSpeed:F1}m/s (base: {_baseSpeed:F1}m/s, multiplier: {SpeedBoostMultiplier}x)");
+        }
+        // 適切な距離：通常速度
+        else
+        {
+            // OnTimeモードでは速度を再計算、Guideモードでは基本速度を維持
+            if (_currentMode == NavigationMode.OnTime)
+            {
+                RecalculateSpeedForOnTimeMode();
+                // ルート情報を更新
+                UpdateRouteInfo();
+                // 5秒ごとにログ出力
+                if (Time.frameCount % 300 == 0)
+                {
+                    Debug.Log($"[Navigation] Normal speed (OnTime) - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
+                }
+            }
+            else
+            {
+                _moveSpeed = _baseSpeed; // 通常速度に戻す
+                // ルート情報を更新
+                UpdateRouteInfo();
+            }
+            
+            // アニメーション速度を更新
+            UpdateAnimationSpeed();
+        }
+        
+        // LineRendererと同じアンカー座標を使用してルート計算
+        List<Vector3> currentRoutePoints = new List<Vector3>();
+        for (int i = 0; i < _routeAnchors.Count; i++)
+        {
+            currentRoutePoints.Add(_routeAnchors[i].transform.position);
+        }
+        
+        // 総ルート距離を計算
+        float totalDistance = 0f;
+        for (int i = 0; i < currentRoutePoints.Count - 1; i++)
+        {
+            totalDistance += Vector3.Distance(currentRoutePoints[i], currentRoutePoints[i + 1]);
+        }
+        
+        // 移動速度に基づいて進行度を更新
+        float distancePerSecond = _moveSpeed;
+        float progressPerSecond = distancePerSecond / totalDistance;
+        _currentRouteProgress += progressPerSecond * Time.deltaTime;
+        
+        // 進行度が100%に達したら移動完了
+        if (_currentRouteProgress >= 1.0f)
+        {
+            _currentRouteProgress = 1.0f;
+            _movingPrefab.transform.position = currentRoutePoints[currentRoutePoints.Count - 1];
+            
+            // 移動停止
+            _isMoving = false;
+            
+            // アニメーション停止
+            if (_movingAnimator != null)
+            {
+                _movingAnimator.SetBool("IsWalking", false);
+            }
+            
+            StartMovementButton.interactable = true;
+            SetStatusText("目的地に到着しました！");
+            Debug.Log("[Movement] Destination reached");
+            return;
+        }
+        
+        // 現在の位置を計算（LineRendererと同じ座標系を使用）
+        Vector3 previousPosition = _movingPrefab.transform.position;
+        Vector3 currentPosition = GetPositionOnRoute(_currentRouteProgress, currentRoutePoints);
+        _movingPrefab.transform.position = currentPosition;
+        
+        // 進行方向を向くように回転
+        Vector3 direction = currentPosition - previousPosition;
+        if (direction.sqrMagnitude > 0.001f) // 移動距離が十分にある場合のみ回転
+        {
+            Quaternion targetRotation = Quaternion.LookRotation(direction);
+            _movingPrefab.transform.rotation = Quaternion.Slerp(_movingPrefab.transform.rotation, targetRotation, Time.deltaTime * 10f);
+        }
+        
+        // 進行度情報をUI更新（10フレームごと）
+        if (Time.frameCount % 10 == 0)
+        {
+            float progressPercent = _currentRouteProgress * 100f;
+            SetStatusText($"移動中... {progressPercent:F0}%");
+        }
+    }
+    
+    /// <summary>
+    /// ルート上の指定進行度(0-1)での位置を取得
+    /// </summary>
+    private Vector3 GetPositionOnRoute(float progress, List<Vector3> routePoints)
+    {
+        if (routePoints.Count < 2) return Vector3.zero;
+        
+        progress = Mathf.Clamp01(progress);
+        
+        // 総距離を計算
+        float totalDistance = 0f;
+        List<float> segmentDistances = new List<float>();
+        for (int i = 0; i < routePoints.Count - 1; i++)
+        {
+            float segmentDistance = Vector3.Distance(routePoints[i], routePoints[i + 1]);
+            segmentDistances.Add(segmentDistance);
+            totalDistance += segmentDistance;
+        }
+        
+        // 目標距離を計算
+        float targetDistance = totalDistance * progress;
+        
+        // どのセグメント上にいるかを特定
+        float accumulatedDistance = 0f;
+        for (int i = 0; i < segmentDistances.Count; i++)
+        {
+            float nextAccumulatedDistance = accumulatedDistance + segmentDistances[i];
+            
+            if (targetDistance <= nextAccumulatedDistance)
+            {
+                // このセグメント内での進行度を計算
+                float segmentProgress = (targetDistance - accumulatedDistance) / segmentDistances[i];
+                return Vector3.Lerp(routePoints[i], routePoints[i + 1], segmentProgress);
+            }
+            
+            accumulatedDistance = nextAccumulatedDistance;
+        }
+        
+        // 最後のポイントを返す
+        return routePoints[routePoints.Count - 1];
+    }
+}
