@@ -204,7 +204,7 @@ namespace SidewalkVisualization
                 default:           mat.color = Color.white; break;
             }
 
-            if (mat.mainTexture != null)
+            if (mat.HasProperty("_MainTex") && mat.mainTexture != null)
             {
                 lr.textureMode = LineTextureMode.Tile;
                 mat.mainTextureScale = new Vector2(1f, 1f);
