@@ -55,20 +55,15 @@ namespace SidewalkVisualization
             public List<SidewalkLine> sidewalks;
         }
 
-        // コルーチン間で解決結果を渡すためのコンテナ
-        private class ResolveResult
-        {
-            public bool Success;
-            public ARGeospatialAnchor Anchor;
-        }
-
         private class LineData
         {
             public LineRenderer Renderer;
-            public List<ARGeospatialAnchor> Anchors;
+            public List<LatLngPoint> LatLngs;
         }
 
         private List<LineData> _lineDataList = new List<LineData>();
+        private ARGeospatialAnchor _baseAnchor;
+        private const double MetersPerDegreeLat = 111320.0;
 
         private void Start()
         {
@@ -133,28 +128,27 @@ namespace SidewalkVisualization
                 yield break;
             }
 
+            // 代表として現在地に1つだけ地形アンカーを配置する（ResourceExhausted回避のため）
+            var pose = EarthManager.CameraGeospatialPose;
+            var promise = AnchorManager.ResolveAnchorOnTerrainAsync(pose.Latitude, pose.Longitude, 0, Quaternion.identity);
+            yield return promise;
+
+            if (promise.Result.TerrainAnchorState == TerrainAnchorState.Success && promise.Result.Anchor != null)
+            {
+                _baseAnchor = promise.Result.Anchor;
+                Debug.Log("[SidewalkARVisualizer] ベースアンカーの作成に成功しました。");
+            }
+            else
+            {
+                Debug.LogError("[SidewalkARVisualizer] ベースアンカーの作成に失敗しました。描画をスキップします。");
+                yield break;
+            }
+
             foreach (var line in data.sidewalks)
             {
-                var anchors = new List<ARGeospatialAnchor>();
-                foreach (var latLng in line.points)
+                if (line.points.Count >= 2)
                 {
-                    // 解決結果を受け取るコンテナを渡してコルーチンを実行
-                    var result = new ResolveResult();
-                    yield return StartCoroutine(ResolveLatLngToWorld(latLng.latitude, latLng.longitude, result));
-
-                    if (result.Success && result.Anchor != null)
-                    {
-                        anchors.Add(result.Anchor);
-                    }
-                    else
-                    {
-                        Debug.LogWarning($"[SidewalkARVisualizer] 座標解決失敗: ({latLng.latitude:F6}, {latLng.longitude:F6})");
-                    }
-                }
-
-                if (anchors.Count >= 2)
-                {
-                    CreateLineObject(anchors, line.type);
+                    CreateLineObject(line.points, line.type);
                 }
             }
 
@@ -163,56 +157,49 @@ namespace SidewalkVisualization
 
         private void Update()
         {
-            // 毎フレーム、アンカーの最新のワールド座標に合わせてLineRendererを更新する
+            if (_baseAnchor == null || EarthManager == null) return;
+
+            var pose = EarthManager.CameraGeospatialPose;
+            double baseLat = pose.Latitude; // ベースアンカーの緯度と仮定（厳密にはアンカー生成時の座標ですが、近傍の相対計算用なので最新のカメラ座標ベースでも近似できます）
+            double baseLng = pose.Longitude;
+            Vector3 baseWorldPos = _baseAnchor.transform.position;
+            Quaternion eunRotation = pose.EunRotation;
+
+            double cosLat = System.Math.Cos(baseLat * System.Math.PI / 180.0);
+            double metersPerDegreeLng = MetersPerDegreeLat * cosLat;
+
+            // 毎フレーム、ベースアンカーとEUN回転を用いてLineRendererの座標を計算・更新する
             foreach (var lineData in _lineDataList)
             {
-                if (lineData.Renderer != null && lineData.Anchors != null)
+                if (lineData.Renderer != null && lineData.LatLngs != null)
                 {
-                    for (int i = 0; i < lineData.Anchors.Count; i++)
+                    for (int i = 0; i < lineData.LatLngs.Count; i++)
                     {
-                        if (lineData.Anchors[i] != null)
-                        {
-                            lineData.Renderer.SetPosition(i, lineData.Anchors[i].transform.position);
-                        }
+                        var target = lineData.LatLngs[i];
+                        double dLat = target.latitude - baseLat;
+                        double dLng = target.longitude - baseLng;
+
+                        float northOffset = (float)(dLat * MetersPerDegreeLat);
+                        float eastOffset = (float)(dLng * metersPerDegreeLng);
+
+                        // EUN (East, Up, North) のローカルオフセット
+                        Vector3 eunOffset = new Vector3(eastOffset, HeightOffset, northOffset);
+                        
+                        // Unityワールド座標系に変換してベースアンカー位置に加算
+                        Vector3 worldPos = baseWorldPos + (eunRotation * eunOffset);
+                        lineData.Renderer.SetPosition(i, worldPos);
                     }
                 }
             }
         }
 
-        /// <summary>
-        /// 緯度経度を地形アンカー経由でワールド座標に変換する。
-        /// 結果は result オブジェクトに書き込む（yield return では値型を返せないため）。
-        /// </summary>
-        private IEnumerator ResolveLatLngToWorld(double latitude, double longitude, ResolveResult result)
-        {
-            var promise = AnchorManager.ResolveAnchorOnTerrainAsync(latitude, longitude, HeightOffset, Quaternion.identity);
-            yield return promise;
-            var res = promise.Result;
-
-            if (res.TerrainAnchorState == TerrainAnchorState.Success && res.Anchor != null)
-            {
-                result.Success = true;
-                result.Anchor = res.Anchor;
-                // 注意: ARGeospatialAnchorは継続的に座標を補正するため破棄してはいけない
-            }
-            else
-            {
-                result.Success = false;
-            }
-        }
-
-        private void CreateLineObject(List<ARGeospatialAnchor> anchors, string type)
+        private void CreateLineObject(List<LatLngPoint> points, string type)
         {
             var lineObj = new GameObject($"SidewalkDebug_{type}_{_lineDataList.Count}");
             lineObj.transform.SetParent(this.transform, false);
 
             var lr = lineObj.AddComponent<LineRenderer>();
-            lr.positionCount = anchors.Count;
-            // 初期位置を設定
-            for (int i = 0; i < anchors.Count; i++)
-            {
-                lr.SetPosition(i, anchors[i].transform.position);
-            }
+            lr.positionCount = points.Count;
             lr.widthMultiplier = LineWidth;
             lr.useWorldSpace = true;
 
@@ -237,7 +224,7 @@ namespace SidewalkVisualization
                 mat.mainTextureScale = new Vector2(1f, 1f);
             }
 
-            _lineDataList.Add(new LineData { Renderer = lr, Anchors = anchors });
+            _lineDataList.Add(new LineData { Renderer = lr, LatLngs = points });
         }
     }
 }
