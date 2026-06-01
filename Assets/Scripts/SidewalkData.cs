@@ -1,48 +1,38 @@
 using System.Collections.Generic;
 
 /// <summary>
-/// 歩道データのJSON構造定義。
+/// 歩道データのJSON構造定義。緯度経度で保存する。
 /// テスト用プロジェクトと道案内アプリの両方で使用する。
-/// Assets/Scripts/ に置く。
 /// </summary>
 
 [System.Serializable]
 public class SidewalkDataRoot
 {
-    /// <summary>エクスポート時のエリア名（任意）</summary>
     public string areaName;
-
-    /// <summary>エクスポート日時</summary>
     public string exportedAt;
-
-    /// <summary>基準座標（PLATEAUのオフセット値）</summary>
-    public SerializableVector3 originOffset;
-
-    /// <summary>歩道ラインのリスト（InsideWayのみ）</summary>
     public List<SidewalkLine> sidewalks;
 }
 
 [System.Serializable]
 public class SidewalkLine
 {
-    /// <summary>このWayを構成する頂点リスト（Unity座標系）</summary>
-    public List<SerializableVector3> points;
+    /// <summary>"sidewalk" = 歩道中心, "road_left" / "road_right" = 生活道路側端</summary>
+    public string type;
+    /// <summary>歩道や道路側端を構成する頂点リスト（緯度経度）</summary>
+    public List<LatLngPoint> points;
 }
 
 [System.Serializable]
-public class SerializableVector3
+public class LatLngPoint
 {
-    public float x, y, z;
+    public double latitude;
+    public double longitude;
 
-    public SerializableVector3() { }
+    public LatLngPoint() { }
 
-    public SerializableVector3(UnityEngine.Vector3 v)
+    public LatLngPoint(double lat, double lng)
     {
-        x = v.x; y = v.y; z = v.z;
-    }
-
-    public UnityEngine.Vector3 ToVector3()
-    {
-        return new UnityEngine.Vector3(x, y, z);
+        latitude  = lat;
+        longitude = lng;
     }
 }

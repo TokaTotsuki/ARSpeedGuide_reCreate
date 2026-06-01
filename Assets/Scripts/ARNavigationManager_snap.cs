@@ -31,9 +31,9 @@ public class ARNavigationManager_snap : MonoBehaviour
     public TMP_Dropdown ModeDropdown; // ナビゲーションモード選択用
     
     [Header("Sidewalk Snapping")]
-    [Tooltip("PLATEAUの歩道スナップ機能。同じGameObjectにSidewalkSnapper_fromJSONをアタッチしてセット")]
+    [Tooltip("同じGameObjectにアタッチしたSidewalkSnapper_fromJSONをセット")]
     public SidewalkSnapper_fromJSON SidewalkSnapper;
-    [Tooltip("オフにするとスナップを無効化して元の経路を使用（デバッグ用）")]
+    [Tooltip("オフにするとスナップを無効化（比較実験用）")]
     public bool EnableSidewalkSnapping = true;
 
     [Header("Navigation Settings")]
@@ -539,6 +539,14 @@ public class ARNavigationManager_snap : MonoBehaviour
             decodedPath.Insert(0, currentLatLng);
             Debug.Log($"[Route] Added current location as first point: Lat={currentLatLng.latitude:F6}, Lng={currentLatLng.longitude:F6}");
             
+            // 歩道スナップを適用（DrawRoute前のLatLng段階で処理）
+            if (EnableSidewalkSnapping && SidewalkSnapper != null)
+            {
+                Debug.Log($"[SidewalkSnap] スナップ前の経路点数: {decodedPath.Count}");
+                decodedPath = SidewalkSnapper.SnapLatLngPoints(decodedPath);
+                Debug.Log($"[SidewalkSnap] スナップ後の経路点数: {decodedPath.Count}");
+            }
+
             SetStatusText($"{decodedPath.Count}個のポイントからなるルートをAR空間に描画します。");
             yield return StartCoroutine(DrawRoute(decodedPath));
 
@@ -695,15 +703,8 @@ public class ARNavigationManager_snap : MonoBehaviour
             Debug.Log($"[Anchor Fix] Anchor moved to world root. New Parent: {(result.Anchor.transform.parent != null ? result.Anchor.transform.parent.name : "None")}");
             Debug.Log($"[Anchor Fix] World Position maintained: {result.Anchor.transform.position}");
             
-            // ワールド座標をルートポイントに追加（歩道スナップを適用）
-            Vector3 anchorPosition = result.Anchor.transform.position;
-            if (EnableSidewalkSnapping && SidewalkSnapper != null)
-            {
-                var snapped = SidewalkSnapper.SnapRoutePoints(new System.Collections.Generic.List<Vector3> { anchorPosition });
-                anchorPosition = snapped[0];
-                Debug.Log($"[SidewalkSnap] Original: {result.Anchor.transform.position}, Snapped: {anchorPosition}");
-            }
-            _routePoints.Add(anchorPosition);
+            // ワールド座標をルートポイントに追加
+            _routePoints.Add(result.Anchor.transform.position);
             
             // 現在地（最初のポイント）のみプレハブを表示
             if (isCurrentLocation)
