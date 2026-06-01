@@ -55,14 +55,20 @@ namespace SidewalkVisualization
             public List<SidewalkLine> sidewalks;
         }
 
-        // コルーチン間で解決結果を渡すためのコンテナ（class にしてヒープに乗せる）
+        // コルーチン間で解決結果を渡すためのコンテナ
         private class ResolveResult
         {
             public bool Success;
-            public Vector3 Position;
+            public ARGeospatialAnchor Anchor;
         }
 
-        private List<GameObject> _lineObjects = new List<GameObject>();
+        private class LineData
+        {
+            public LineRenderer Renderer;
+            public List<ARGeospatialAnchor> Anchors;
+        }
+
+        private List<LineData> _lineDataList = new List<LineData>();
 
         private void Start()
         {
@@ -129,16 +135,16 @@ namespace SidewalkVisualization
 
             foreach (var line in data.sidewalks)
             {
-                var worldPoints = new List<Vector3>();
+                var anchors = new List<ARGeospatialAnchor>();
                 foreach (var latLng in line.points)
                 {
                     // 解決結果を受け取るコンテナを渡してコルーチンを実行
                     var result = new ResolveResult();
                     yield return StartCoroutine(ResolveLatLngToWorld(latLng.latitude, latLng.longitude, result));
 
-                    if (result.Success)
+                    if (result.Success && result.Anchor != null)
                     {
-                        worldPoints.Add(result.Position);
+                        anchors.Add(result.Anchor);
                     }
                     else
                     {
@@ -146,13 +152,31 @@ namespace SidewalkVisualization
                     }
                 }
 
-                if (worldPoints.Count >= 2)
+                if (anchors.Count >= 2)
                 {
-                    CreateLineObject(worldPoints, line.type);
+                    CreateLineObject(anchors, line.type);
                 }
             }
 
-            Debug.Log($"[SidewalkARVisualizer] 描画完了: {_lineObjects.Count} ライン");
+            Debug.Log($"[SidewalkARVisualizer] 描画完了: {_lineDataList.Count} ライン");
+        }
+
+        private void Update()
+        {
+            // 毎フレーム、アンカーの最新のワールド座標に合わせてLineRendererを更新する
+            foreach (var lineData in _lineDataList)
+            {
+                if (lineData.Renderer != null && lineData.Anchors != null)
+                {
+                    for (int i = 0; i < lineData.Anchors.Count; i++)
+                    {
+                        if (lineData.Anchors[i] != null)
+                        {
+                            lineData.Renderer.SetPosition(i, lineData.Anchors[i].transform.position);
+                        }
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -168,9 +192,8 @@ namespace SidewalkVisualization
             if (res.TerrainAnchorState == TerrainAnchorState.Success && res.Anchor != null)
             {
                 result.Success = true;
-                result.Position = res.Anchor.transform.position;
-                // アンカー用 GameObject は座標取得後に不要なので破棄
-                Destroy(res.Anchor.gameObject);
+                result.Anchor = res.Anchor;
+                // 注意: ARGeospatialAnchorは継続的に座標を補正するため破棄してはいけない
             }
             else
             {
@@ -178,14 +201,18 @@ namespace SidewalkVisualization
             }
         }
 
-        private void CreateLineObject(List<Vector3> points, string type)
+        private void CreateLineObject(List<ARGeospatialAnchor> anchors, string type)
         {
-            var lineObj = new GameObject($"SidewalkDebug_{type}_{_lineObjects.Count}");
+            var lineObj = new GameObject($"SidewalkDebug_{type}_{_lineDataList.Count}");
             lineObj.transform.SetParent(this.transform, false);
 
             var lr = lineObj.AddComponent<LineRenderer>();
-            lr.positionCount = points.Count;
-            lr.SetPositions(points.ToArray());
+            lr.positionCount = anchors.Count;
+            // 初期位置を設定
+            for (int i = 0; i < anchors.Count; i++)
+            {
+                lr.SetPosition(i, anchors[i].transform.position);
+            }
             lr.widthMultiplier = LineWidth;
             lr.useWorldSpace = true;
 
@@ -210,7 +237,7 @@ namespace SidewalkVisualization
                 mat.mainTextureScale = new Vector2(1f, 1f);
             }
 
-            _lineObjects.Add(lineObj);
+            _lineDataList.Add(new LineData { Renderer = lr, Anchors = anchors });
         }
     }
 }
