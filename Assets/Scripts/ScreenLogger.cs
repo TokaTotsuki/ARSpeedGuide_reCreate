@@ -11,7 +11,7 @@ public class ScreenLogger : MonoBehaviour
     public int MaxLines = 15;
 
     [Tooltip("フィルター文字列（空欄なら全ログ表示）")]
-    public string Filter = "SidewalkSnapper";
+    public string Filter = "Sidewalk";
 
     private Queue<string> logQueue = new Queue<string>();
     private GUIStyle style;
