@@ -28,7 +28,7 @@ namespace SidewalkVisualization
         [Tooltip("地形アンカー解決時の高さオフセット（メートル）")]
         public float HeightOffset = 0.2f;
         [Tooltip("ラインの太さ")]
-        public float LineWidth = 0.05f;
+        public float LineWidth = 0.3f;
         [Tooltip("LineRenderer に使用するマテリアル（未設定時は自動生成）")]
         public Material LineMaterial;
         [Tooltip("オフにすると可視化を無効化（デバッグ完了後に使用）")]
@@ -63,6 +63,8 @@ namespace SidewalkVisualization
 
         private List<LineData> _lineDataList = new List<LineData>();
         private ARGeospatialAnchor _baseAnchor;
+        private double _baseLat;
+        private double _baseLng;
         private const double MetersPerDegreeLat = 111320.0;
 
         private void Start()
@@ -136,6 +138,8 @@ namespace SidewalkVisualization
             if (promise.Result.TerrainAnchorState == TerrainAnchorState.Success && promise.Result.Anchor != null)
             {
                 _baseAnchor = promise.Result.Anchor;
+                _baseLat = pose.Latitude;
+                _baseLng = pose.Longitude;
                 Debug.Log("[SidewalkARVisualizer] ベースアンカーの作成に成功しました。");
             }
             else
@@ -160,8 +164,8 @@ namespace SidewalkVisualization
             if (_baseAnchor == null || EarthManager == null) return;
 
             var pose = EarthManager.CameraGeospatialPose;
-            double baseLat = pose.Latitude; // ベースアンカーの緯度と仮定（厳密にはアンカー生成時の座標ですが、近傍の相対計算用なので最新のカメラ座標ベースでも近似できます）
-            double baseLng = pose.Longitude;
+            double baseLat = _baseLat; // 固定したベース座標を使用
+            double baseLng = _baseLng;
             Vector3 baseWorldPos = _baseAnchor.transform.position;
             Quaternion eunRotation = pose.EunRotation;
 
@@ -206,7 +210,7 @@ namespace SidewalkVisualization
             // マテリアルを設定（未設定時は自動生成）
             var mat = LineMaterial != null
                 ? new Material(LineMaterial)
-                : new Material(Shader.Find("Unlit/Color"));
+                : new Material(Shader.Find("Unlit/Transparent"));
             lr.material = mat;
 
             // タイプごとに色分け
