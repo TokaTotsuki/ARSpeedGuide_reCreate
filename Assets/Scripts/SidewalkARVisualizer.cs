@@ -159,6 +159,8 @@ namespace SidewalkVisualization
             Debug.Log($"[SidewalkARVisualizer] 描画完了: {_lineDataList.Count} ライン");
         }
 
+        private bool _debugLogged = false;
+
         private void Update()
         {
             if (_baseAnchor == null || EarthManager == null) return;
@@ -195,6 +197,31 @@ namespace SidewalkVisualization
                     }
                 }
             }
+
+            if (!_debugLogged && _lineDataList.Count > 0)
+            {
+                _debugLogged = true;
+                var first = _lineDataList[0];
+                if (first.Renderer != null && first.Renderer.positionCount > 0)
+                {
+                    Vector3 p0 = first.Renderer.GetPosition(0);
+                    Vector3 cam = Camera.main != null ? Camera.main.transform.position : Vector3.zero;
+                    float dist = Vector3.Distance(p0, cam);
+                    Debug.Log($"[SidewalkARVisualizer] 位置計算デバッグ: baseWorldPos={baseWorldPos}, 最初のライン先頭={p0}, カメラ位置={cam}, カメラとの距離={dist:F1}m");
+                    Debug.Log($"[SidewalkARVisualizer] ベース緯度経度=({baseLat:F6}, {baseLng:F6}), 最初のポイント緯度経度=({first.LatLngs[0].latitude:F6}, {first.LatLngs[0].longitude:F6})");
+                }
+            }
+        }
+
+        /// <summary>
+        /// 指定色で1x1ピクセルの単色テクスチャを生成する
+        /// </summary>
+        private Texture2D CreateSolidTexture(Color color)
+        {
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            tex.SetPixel(0, 0, color);
+            tex.Apply();
+            return tex;
         }
 
         private void CreateLineObject(List<LatLngPoint> points, string type)
@@ -207,26 +234,35 @@ namespace SidewalkVisualization
             lr.widthMultiplier = LineWidth;
             lr.useWorldSpace = true;
 
-            // マテリアルを設定（未設定時は自動生成）
-            var mat = LineMaterial != null
-                ? new Material(LineMaterial)
-                : new Material(Shader.Find("Unlit/Transparent"));
-            lr.material = mat;
-
-            // タイプごとに色分け
+            // タイプごとに色を決定
+            Color lineColor;
             switch (type)
             {
-                case "sidewalk":   mat.color = Color.green; break;
-                case "road_left":  mat.color = Color.blue;  break;
-                case "road_right": mat.color = Color.red;   break;
-                default:           mat.color = Color.white; break;
+                case "sidewalk":   lineColor = Color.green;  break;
+                case "road_left":  lineColor = Color.blue;   break;
+                case "road_right": lineColor = Color.red;    break;
+                default:           lineColor = Color.yellow; break;
             }
 
-            if (mat.HasProperty("_MainTex") && mat.mainTexture != null)
+            // マテリアルを設定
+            if (LineMaterial != null)
             {
-                lr.textureMode = LineTextureMode.Tile;
-                mat.mainTextureScale = new Vector2(1f, 1f);
+                var mat = new Material(LineMaterial);
+                mat.color = lineColor;
+                lr.material = mat;
             }
+            else
+            {
+                // Unlit/Transparent は _Color プロパティを持たないため、
+                // 単色テクスチャを生成して mainTexture に設定する
+                var mat = new Material(Shader.Find("Unlit/Transparent"));
+                mat.mainTexture = CreateSolidTexture(lineColor);
+                lr.material = mat;
+            }
+
+            // LineRenderer の色設定（Gradient）も併用して確実に色を出す
+            lr.startColor = lineColor;
+            lr.endColor = lineColor;
 
             _lineDataList.Add(new LineData { Renderer = lr, LatLngs = points });
         }
