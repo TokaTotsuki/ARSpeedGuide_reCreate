@@ -169,12 +169,17 @@ namespace SidewalkVisualization
             double baseLat = _baseLat; // 固定したベース座標を使用
             double baseLng = _baseLng;
             Vector3 baseWorldPos = _baseAnchor.transform.position;
-            Quaternion eunRotation = pose.EunRotation;
+
+            // EUN→Unityワールド座標系への正しい変換
+            // EunRotation = カメラローカル軸 → EUN軸 への回転
+            // Camera.rotation = カメラローカル軸 → Unityワールド軸 への回転
+            // よって EUN→World = Camera.rotation * Inverse(EunRotation)
+            Quaternion eunToWorld = Camera.main.transform.rotation * Quaternion.Inverse(pose.EunRotation);
 
             double cosLat = System.Math.Cos(baseLat * System.Math.PI / 180.0);
             double metersPerDegreeLng = MetersPerDegreeLat * cosLat;
 
-            // 毎フレーム、ベースアンカーとEUN回転を用いてLineRendererの座標を計算・更新する
+            // 毎フレーム、ベースアンカーとEUN→World回転を用いてLineRendererの座標を計算・更新する
             foreach (var lineData in _lineDataList)
             {
                 if (lineData.Renderer != null && lineData.LatLngs != null)
@@ -191,8 +196,8 @@ namespace SidewalkVisualization
                         // EUN (East, Up, North) のローカルオフセット
                         Vector3 eunOffset = new Vector3(eastOffset, HeightOffset, northOffset);
                         
-                        // Unityワールド座標系に変換してベースアンカー位置に加算
-                        Vector3 worldPos = baseWorldPos + (eunRotation * eunOffset);
+                        // EUN→Unityワールド座標系に変換してベースアンカー位置に加算
+                        Vector3 worldPos = baseWorldPos + (eunToWorld * eunOffset);
                         lineData.Renderer.SetPosition(i, worldPos);
                     }
                 }
