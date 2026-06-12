@@ -25,8 +25,8 @@ namespace SidewalkVisualization
         [Header("Visualization Settings")]
         [Tooltip("StreamingAssets 以下の JSON ファイル名")]
         public string JsonFileName = "sidewalk_data.json";
-        [Tooltip("地形アンカー解決時の高さオフセット（メートル）")]
-        public float HeightOffset = 0.2f;
+        [Tooltip("ベースアンカーからの高さオフセット")]
+        public float HeightOffset = 1.5f; // 目線の高さに浮かせて地面に埋まるのを防ぐ
         [Tooltip("ラインの太さ")]
         public float LineWidth = 0.3f;
         [Tooltip("LineRenderer に使用するマテリアル（未設定時は自動生成）")]
@@ -207,16 +207,7 @@ namespace SidewalkVisualization
             }
         }
 
-        /// <summary>
-        /// 指定色で1x1ピクセルの単色テクスチャを生成する
-        /// </summary>
-        private Texture2D CreateSolidTexture(Color color)
-        {
-            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
-            tex.SetPixel(0, 0, color);
-            tex.Apply();
-            return tex;
-        }
+        // CreateSolidTexture は不要になったため削除しました。
 
         private void CreateLineObject(List<LatLngPoint> points, string type)
         {
@@ -252,8 +243,9 @@ namespace SidewalkVisualization
             }
             else
             {
-                var mat = new Material(Shader.Find("Unlit/Transparent"));
-                mat.mainTexture = CreateSolidTexture(lineColor);
+                // Sprites/Default はテクスチャ不要で頂点カラー（startColor等）を
+                // そのまま綺麗に発色させるため、デバッグラインに最適です。
+                var mat = new Material(Shader.Find("Sprites/Default"));
                 lr.material = mat;
             }
 
