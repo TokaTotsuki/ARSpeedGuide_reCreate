@@ -163,59 +163,10 @@ namespace SidewalkVisualization
 
         private void Update()
         {
-            if (_baseAnchor == null || EarthManager == null) return;
-
-            var pose = EarthManager.CameraGeospatialPose;
-            double baseLat = _baseLat; // 固定したベース座標を使用
-            double baseLng = _baseLng;
-            Vector3 baseWorldPos = _baseAnchor.transform.position;
-
-            // EUN→Unityワールド座標系への正しい変換
-            // EunRotation = カメラローカル軸 → EUN軸 への回転
-            // Camera.rotation = カメラローカル軸 → Unityワールド軸 への回転
-            // よって EUN→World = Camera.rotation * Inverse(EunRotation)
-            Quaternion eunToWorld = Camera.main.transform.rotation * Quaternion.Inverse(pose.EunRotation);
-
-            double cosLat = System.Math.Cos(baseLat * System.Math.PI / 180.0);
-            double metersPerDegreeLng = MetersPerDegreeLat * cosLat;
-
-            // 毎フレーム、ベースアンカーとEUN→World回転を用いてLineRendererの座標を計算・更新する
-            foreach (var lineData in _lineDataList)
-            {
-                if (lineData.Renderer != null && lineData.LatLngs != null)
-                {
-                    for (int i = 0; i < lineData.LatLngs.Count; i++)
-                    {
-                        var target = lineData.LatLngs[i];
-                        double dLat = target.latitude - baseLat;
-                        double dLng = target.longitude - baseLng;
-
-                        float northOffset = (float)(dLat * MetersPerDegreeLat);
-                        float eastOffset = (float)(dLng * metersPerDegreeLng);
-
-                        // EUN (East, Up, North) のローカルオフセット
-                        Vector3 eunOffset = new Vector3(eastOffset, HeightOffset, northOffset);
-                        
-                        // EUN→Unityワールド座標系に変換してベースアンカー位置に加算
-                        Vector3 worldPos = baseWorldPos + (eunToWorld * eunOffset);
-                        lineData.Renderer.SetPosition(i, worldPos);
-                    }
-                }
-            }
-
-            if (!_debugLogged && _lineDataList.Count > 0)
-            {
-                _debugLogged = true;
-                var first = _lineDataList[0];
-                if (first.Renderer != null && first.Renderer.positionCount > 0)
-                {
-                    Vector3 p0 = first.Renderer.GetPosition(0);
-                    Vector3 cam = Camera.main != null ? Camera.main.transform.position : Vector3.zero;
-                    float dist = Vector3.Distance(p0, cam);
-                    Debug.Log($"[SidewalkARVisualizer] 位置計算デバッグ: baseWorldPos={baseWorldPos}, 最初のライン先頭={p0}, カメラ位置={cam}, カメラとの距離={dist:F1}m");
-                    Debug.Log($"[SidewalkARVisualizer] ベース緯度経度=({baseLat:F6}, {baseLng:F6}), 最初のポイント緯度経度=({first.LatLngs[0].latitude:F6}, {first.LatLngs[0].longitude:F6})");
-                }
-            }
+            // Update処理は不要になりました。
+            // 全てのLineRendererは _baseAnchor の子オブジェクトであり、
+            // ローカル座標（EUN）で配置されているため、ARCoreが _baseAnchor の
+            // ワールド座標・回転を自動補正すると、線も自動的に追従します。
         }
 
         /// <summary>
@@ -232,12 +183,17 @@ namespace SidewalkVisualization
         private void CreateLineObject(List<LatLngPoint> points, string type)
         {
             var lineObj = new GameObject($"SidewalkDebug_{type}_{_lineDataList.Count}");
-            lineObj.transform.SetParent(this.transform, false);
+            // ベースアンカーを親に設定
+            lineObj.transform.SetParent(_baseAnchor.transform, false);
+            // ローカル座標と回転をリセット
+            lineObj.transform.localPosition = Vector3.zero;
+            lineObj.transform.localRotation = Quaternion.identity;
 
             var lr = lineObj.AddComponent<LineRenderer>();
             lr.positionCount = points.Count;
             lr.widthMultiplier = LineWidth;
-            lr.useWorldSpace = true;
+            // ローカル座標系（ベースアンカー相対）で描画する
+            lr.useWorldSpace = false;
 
             // タイプごとに色を決定
             Color lineColor;
@@ -258,16 +214,31 @@ namespace SidewalkVisualization
             }
             else
             {
-                // Unlit/Transparent は _Color プロパティを持たないため、
-                // 単色テクスチャを生成して mainTexture に設定する
                 var mat = new Material(Shader.Find("Unlit/Transparent"));
                 mat.mainTexture = CreateSolidTexture(lineColor);
                 lr.material = mat;
             }
 
-            // LineRenderer の色設定（Gradient）も併用して確実に色を出す
             lr.startColor = lineColor;
             lr.endColor = lineColor;
+
+            double cosLat = System.Math.Cos(_baseLat * System.Math.PI / 180.0);
+            double metersPerDegreeLng = MetersPerDegreeLat * cosLat;
+
+            // 各ポイントのベースアンカーからのローカルEUNオフセットを計算
+            for (int i = 0; i < points.Count; i++)
+            {
+                var target = points[i];
+                double dLat = target.latitude - _baseLat;
+                double dLng = target.longitude - _baseLng;
+
+                float northOffset = (float)(dLat * MetersPerDegreeLat);
+                float eastOffset = (float)(dLng * metersPerDegreeLng);
+
+                // ベースアンカーのローカル空間は EUN (X=East, Y=Up, Z=North) にアライメントされている
+                Vector3 localEunPos = new Vector3(eastOffset, HeightOffset, northOffset);
+                lr.SetPosition(i, localEunPos);
+            }
 
             _lineDataList.Add(new LineData { Renderer = lr, LatLngs = points });
         }
