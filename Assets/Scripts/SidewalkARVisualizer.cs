@@ -157,6 +157,9 @@ namespace SidewalkVisualization
             }
 
             Debug.Log($"[SidewalkARVisualizer] 描画完了: {_lineDataList.Count} ライン");
+
+            // 距離を定期的にログ出力するコルーチンを開始
+            StartCoroutine(DebugDistanceRoutine());
         }
 
         private bool _debugLogged = false;
@@ -167,6 +170,41 @@ namespace SidewalkVisualization
             // 全てのLineRendererは _baseAnchor の子オブジェクトであり、
             // ローカル座標（EUN）で配置されているため、ARCoreが _baseAnchor の
             // ワールド座標・回転を自動補正すると、線も自動的に追従します。
+        }
+
+        private IEnumerator DebugDistanceRoutine()
+        {
+            while (true)
+            {
+                yield return new WaitForSeconds(3.0f);
+                if (_baseAnchor != null && _lineDataList.Count > 0 && Camera.main != null)
+                {
+                    float minDist = float.MaxValue;
+                    Vector3 closestPos = Vector3.zero;
+                    
+                    foreach (var line in _lineDataList)
+                    {
+                        if (line.Renderer != null && line.Renderer.positionCount > 0)
+                        {
+                            // useWorldSpace=false なので、GetPosition はローカル座標を返す。
+                            // TransformPoint でワールド座標に変換してカメラからの距離を測る
+                            Vector3 worldP0 = line.Renderer.transform.TransformPoint(line.Renderer.GetPosition(0));
+                            float dist = Vector3.Distance(Camera.main.transform.position, worldP0);
+                            if (dist < minDist)
+                            {
+                                minDist = dist;
+                                closestPos = worldP0;
+                            }
+                        }
+                    }
+                    
+                    Debug.Log($"[SidewalkARVisualizer] 最も近い歩道ラインまでの距離: {minDist:F1} m");
+                    if (minDist > 50.0f)
+                    {
+                        Debug.LogWarning("[SidewalkARVisualizer] ラインが遠すぎます！カメラの描画限界（Far Clip）を超えているか、建物の裏にあるため見えない可能性が高いです。");
+                    }
+                }
+            }
         }
 
         /// <summary>
