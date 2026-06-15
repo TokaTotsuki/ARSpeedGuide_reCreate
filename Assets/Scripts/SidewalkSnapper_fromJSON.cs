@@ -15,6 +15,10 @@ public class SidewalkSnapper_fromJSON : MonoBehaviour
     public string JsonFileName   = "sidewalk_data.json";
     public float MaxSnapDistance = 10f; // メートル換算での最大スナップ距離
 
+    [Header("スナップ対象タイプ")]
+    [Tooltip("スナップに使用するタイプを指定。空欄なら全タイプ使用。")]
+    public List<string> SnapTargetTypes = new List<string> { "sidewalk", "road_left", "road_right" };
+
     // 緯度経度で保持する歩道ラインリスト
     private List<List<LatLngPoint>> sidewalkSegments = new List<List<LatLngPoint>>();
     private bool isLoaded = false;
@@ -49,14 +53,27 @@ public class SidewalkSnapper_fromJSON : MonoBehaviour
             }
 
             sidewalkSegments.Clear();
+            int skippedByType = 0;
             foreach (var line in root.sidewalks)
             {
                 if (line.points == null || line.points.Count < 2) continue;
+
+                // タイプフィルタリング: SnapTargetTypesが空でなければ対象タイプのみ使用
+                if (SnapTargetTypes != null && SnapTargetTypes.Count > 0)
+                {
+                    if (!SnapTargetTypes.Contains(line.type))
+                    {
+                        skippedByType++;
+                        continue;
+                    }
+                }
+
                 sidewalkSegments.Add(line.points);
             }
 
             isLoaded = true;
-            Debug.Log($"[SidewalkSnapper] 読み込み完了: {sidewalkSegments.Count}本 (エリア: {root.areaName})");
+            Debug.Log($"[SidewalkSnapper] 読み込み完了: {sidewalkSegments.Count}本を読み込み, {skippedByType}本をタイプフィルタでスキップ (エリア: {root.areaName})");
+            Debug.Log($"[SidewalkSnapper] スナップ対象タイプ: {string.Join(", ", SnapTargetTypes)}");
         }
     }
 
