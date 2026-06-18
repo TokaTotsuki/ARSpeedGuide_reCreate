@@ -21,14 +21,20 @@ public class ARNavigationManager_snap : MonoBehaviour
     public GameObject LineObject; // LineRendererを持つGameObject
 
     [Header("UI Elements")]
-    public TMP_InputField DestinationInputField; // TMP_InputFieldに変更
+    public TMP_InputField DestinationInputField;
     public Button NavigateButton;
-    public Button StartMovementButton; // 移動開始ボタン
-    public TMP_InputField SpeedInputField; // 移動速度入力フィールド
-    public TMP_InputField DurationInputField; // 所要時間入力フィールド
-    public TMP_Text StatusText; // TMP_Textに変更
-    public TMP_Text RouteInfoText; // ルート情報表示用
-    public TMP_Dropdown ModeDropdown; // ナビゲーションモード選択用
+    public Button StartMovementButton;
+    public TMP_InputField SpeedInputField;
+    public TMP_InputField DurationInputField; // 所要時間（読み取り専用・非表示）
+    public TMP_Text StatusText;
+    public TMP_Text RouteInfoText;
+    public TMP_Dropdown ModeDropdown;
+
+    [Header("Arrival Time Input")]
+    [Tooltip("到着時刻の時（0-23）を選択するDropdown")]
+    public TMP_Dropdown ArrivalHourDropdown;
+    [Tooltip("到着時刻の分（0/5/10...55）を選択するDropdown")]
+    public TMP_Dropdown ArrivalMinuteDropdown;
     
     [Header("Sidewalk Snapping")]
     [Tooltip("同じGameObjectにアタッチしたSidewalkSnapper_fromJSONをセット")]
@@ -70,19 +76,27 @@ public class ARNavigationManager_snap : MonoBehaviour
     private Animator _movingAnimator; // 移動用プレハブのAnimator（任意）
     
     // スナップ前経路関連
-    private LineRenderer _preSnapLineRenderer;   // スナップ前経路用LineRenderer
-    private Material _preSnapLineMaterial;       // スナップ前ライン用マテリアル
-    private bool _showPreSnapLine = false;       // スナップ前経路表示フラグ
-    private List<LatLng> _preSnapPath;           // スナップ前の元経路（アンカー解決待機のため別途保存）
+    private LineRenderer _preSnapLineRenderer;
+    private Material _preSnapLineMaterial;
+    private bool _showPreSnapLine = false;
+    private List<LatLng> _preSnapPath;
 
     // ナビゲーションモード関連
-    private NavigationMode _currentMode = NavigationMode.Guide; // 現在のモード
-    private bool _isPaused = false; // 一時停止中フラグ
-    private float _baseSpeed = 1.0f; // 基本移動速度（モード切替時の基準）
-    private System.DateTime _plannedArrivalTime; // 予定到着時刻（OnTimeモード用）
-    private int _pausedTimeSeconds = 0; // 一時停止の累積時間（秒）
-    private float _pauseStartTime = 0f; // 一時停止開始時のTime.time
-    private LastManualInput _lastManualInput = LastManualInput.None; // 最後に変更された入力
+    private NavigationMode _currentMode = NavigationMode.Guide;
+    private bool _isPaused = false;
+    private float _baseSpeed = 1.0f;
+    private System.DateTime _plannedArrivalTime;
+    private int _pausedTimeSeconds = 0;
+    private float _pauseStartTime = 0f;
+    private LastManualInput _lastManualInput = LastManualInput.None;
+
+    // リルート関連
+    private NewPlace _currentDestination;            // リルート時に再利用する目的地
+    private List<LatLng> _currentRouteLatLngs;       // 経路外れ判定用（緯度経度で保持）
+    private const float RerouteThreshold = 8f;       // リルート発動距離 (m)
+    private const float RerouteCooldown  = 30f;      // 連続リルート防止クールダウン (秒)
+    private float _lastRerouteTime = -999f;
+    private bool  _isRerouting = false;
     
 
     private void Start()
@@ -95,29 +109,25 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         // 初期UI状態設定
         StartMovementButton.interactable = false;
-        SpeedInputField.text = "1.0 m/s"; // デフォルト速度
-        if (DurationInputField != null)
-        {
-            DurationInputField.text = "0:00"; // デフォルト時間
-        }
-        
-        // 速度入力フィールドの変更イベントを登録（入力完了時のみ）
+        SpeedInputField.text = "1.0 m/s";
+
+        // 速度入力フィールドの変更イベントを登録
         SpeedInputField.onEndEdit.AddListener(OnSpeedChanged);
-        
-        // 所要時間入力フィールドの変更イベントを登録（入力完了時のみ）
-        if (DurationInputField != null)
-        {
-            DurationInputField.onEndEdit.AddListener(OnDurationChanged);
-        }
+
+        // 到着時刻ドロップダウンの初期化
+        InitArrivalTimeDropdowns();
         
         // モード選択UIの初期化
         if (ModeDropdown != null)
         {
             ModeDropdown.ClearOptions();
             ModeDropdown.AddOptions(new System.Collections.Generic.List<string> { "道案内モード", "時間厳守モード" });
-            ModeDropdown.value = 0; // デフォルトはGuideモード
+            ModeDropdown.value = 0;
             ModeDropdown.onValueChanged.AddListener(OnModeChanged);
         }
+
+        // 経路外れリルートのコルーチンを開始
+        StartCoroutine(CheckOffRoute());
 
         // LineRendererの初期化
         if (LineObject != null)
@@ -355,6 +365,9 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// </summary>
     private IEnumerator GetRouteAndLog(NewPlace destinationPlace)
     {
+        // リルート用に目的地を保存
+        _currentDestination = destinationPlace;
+
         SetStatusText("ルートを検索中...\n(トラッキング状態を確認中)");
 
         // [Debug] EarthManagerのnullチェック
@@ -552,12 +565,15 @@ public class ARNavigationManager_snap : MonoBehaviour
             // UI更新
             UpdateRouteInfo();
             SpeedInputField.text = $"{_moveSpeed:F1} m/s";
-            
-            // 所要時間フィールドも更新
-            if (DurationInputField != null)
+
+            // 所要時間から到着時刻を計算してドロップダウンを更新
             {
-                int durationSeconds = ParseDurationToSeconds(_routeDuration);
-                DurationInputField.text = FormatDurationSeconds(durationSeconds);
+                int durSec = ParseDurationToSeconds(_routeDuration);
+                // DurationInputFieldは非表示のまま内部値のみ更新
+                if (DurationInputField != null)
+                    DurationInputField.text = FormatDurationSeconds(durSec);
+                // 到着時刻ドロップダウンを推定到着時刻で設定
+                UpdateArrivalTimeDropdowns(durSec);
             }
             
             SetStatusText($"ルートを発見！ 距離: {_routeDistanceMeters}m, 時間: {_routeDuration}");
@@ -586,6 +602,9 @@ public class ARNavigationManager_snap : MonoBehaviour
                 Debug.Log($"[SidewalkSnap] スナップ後の経路点数: {decodedPath.Count}");
             }
 
+            // リルート判定用にスナップ後経路を緯度経度で保存
+            _currentRouteLatLngs = new List<LatLng>(decodedPath);
+
             SetStatusText($"{decodedPath.Count}個のポイントからなるルートをAR空間に描画します。");
             yield return StartCoroutine(DrawRoute(decodedPath));
 
@@ -612,6 +631,201 @@ public class ARNavigationManager_snap : MonoBehaviour
         {
             StatusText.text = message;
         }
+    }
+
+    // ─────────────────────────────────────────────────────────
+    // 到着時刻ドロップダウン関連
+    // ─────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// 到着時刻ドロップダウン（時・分）の選択肢を生成してリスナーを登録する。
+    /// アプリ起動時に一度だけ呼ぶ。
+    /// </summary>
+    private void InitArrivalTimeDropdowns()
+    {
+        if (ArrivalHourDropdown == null || ArrivalMinuteDropdown == null) return;
+
+        // 時ドロップダウン: 0〜23
+        ArrivalHourDropdown.ClearOptions();
+        var hourOpts = new List<string>();
+        for (int h = 0; h < 24; h++) hourOpts.Add($"{h:D2}時");
+        ArrivalHourDropdown.AddOptions(hourOpts);
+
+        // 分ドロップダウン: 0, 5, 10, ..., 55
+        ArrivalMinuteDropdown.ClearOptions();
+        var minOpts = new List<string>();
+        for (int m = 0; m < 60; m += 5) minOpts.Add($"{m:D2}分");
+        ArrivalMinuteDropdown.AddOptions(minOpts);
+
+        // 現在時刻の5分後を初期値にセット
+        var init = System.DateTime.Now.AddMinutes(5);
+        ArrivalHourDropdown.value   = init.Hour;
+        ArrivalMinuteDropdown.value = init.Minute / 5;
+
+        // 変更イベントを登録
+        ArrivalHourDropdown.onValueChanged.AddListener(_ => OnArrivalDropdownChanged());
+        ArrivalMinuteDropdown.onValueChanged.AddListener(_ => OnArrivalDropdownChanged());
+
+        Debug.Log($"[ArrivalTime] Dropdowns initialized. Default: {init:HH:mm}");
+    }
+
+    /// <summary>
+    /// ルート取得後に APIの推定所要時間から到着時刻ドロップダウンを更新する。
+    /// </summary>
+    private void UpdateArrivalTimeDropdowns(int durationSeconds)
+    {
+        if (ArrivalHourDropdown == null || ArrivalMinuteDropdown == null) return;
+
+        var arrival = System.DateTime.Now.AddSeconds(durationSeconds);
+        // 5分単位に丸める
+        int roundedMinute = Mathf.RoundToInt(arrival.Minute / 5f) * 5;
+        if (roundedMinute >= 60) { roundedMinute = 55; }
+
+        ArrivalHourDropdown.value   = arrival.Hour;
+        ArrivalMinuteDropdown.value = roundedMinute / 5;
+
+        Debug.Log($"[ArrivalTime] Dropdowns updated to estimated arrival: {arrival:HH:mm}");
+    }
+
+    /// <summary>
+    /// ドロップダウンの選択値から System.DateTime を返す。
+    /// 選択時刻が現在時刻より前の場合は翌日扱いにする。
+    /// </summary>
+    private System.DateTime GetArrivalTimeFromDropdowns()
+    {
+        if (ArrivalHourDropdown == null || ArrivalMinuteDropdown == null)
+        {
+            // フォールバック: APIの所要時間から計算
+            int fallbackSec = ParseDurationToSeconds(_routeDuration);
+            return System.DateTime.Now.AddSeconds(fallbackSec > 0 ? fallbackSec : 600);
+        }
+
+        int hour   = ArrivalHourDropdown.value;           // 0-23
+        int minute = ArrivalMinuteDropdown.value * 5;     // 0,5,...,55
+
+        var today   = System.DateTime.Today.AddHours(hour).AddMinutes(minute);
+        // 選択時刻が現在時刻より1分以上前なら翌日とみなす
+        return today < System.DateTime.Now.AddMinutes(-1) ? today.AddDays(1) : today;
+    }
+
+    /// <summary>
+    /// 到着時刻ドロップダウンが変更されたときに速度と _routeDuration を再計算する。
+    /// </summary>
+    private void OnArrivalDropdownChanged()
+    {
+        if (_routeDistanceMeters <= 0) return;
+
+        var arrival       = GetArrivalTimeFromDropdowns();
+        float remaining   = (float)(arrival - System.DateTime.Now).TotalSeconds;
+        if (remaining <= 10f) return; // 過去または極端に近い時刻は無視
+
+        float newSpeed = _routeDistanceMeters / remaining;
+        _moveSpeed  = newSpeed;
+        _baseSpeed  = newSpeed;
+        _routeDuration = $"{(int)remaining}s";
+
+        SpeedInputField.text = $"{newSpeed:F1} m/s";
+        if (DurationInputField != null)
+            DurationInputField.text = FormatDurationSeconds((int)remaining);
+
+        UpdateRouteInfo();
+        Debug.Log($"[ArrivalTime] Changed to {arrival:HH:mm} → speed={newSpeed:F2}m/s, duration={remaining:F0}s");
+    }
+
+    // ─────────────────────────────────────────────────────────
+    // 経路外れリルート関連
+    // ─────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// 3秒ごとにユーザーの現在地と経路の距離を確認し、閾値を超えたらリルートする。
+    /// </summary>
+    private IEnumerator CheckOffRoute()
+    {
+        while (true)
+        {
+            yield return new WaitForSeconds(3.0f);
+
+            if (!_isMoving || _isRerouting) continue;
+            if (_currentRouteLatLngs == null || _currentRouteLatLngs.Count < 2) continue;
+            if (EarthManager == null || EarthManager.EarthTrackingState != TrackingState.Tracking) continue;
+
+            var pose = EarthManager.CameraGeospatialPose;
+            float minDist = GetMinDistanceToRoute(pose.Latitude, pose.Longitude);
+
+            Debug.Log($"[Reroute] 経路との距離: {minDist:F1}m (閾値: {RerouteThreshold}m)");
+
+            if (minDist > RerouteThreshold
+                && Time.time - _lastRerouteTime > RerouteCooldown
+                && _currentDestination != null)
+            {
+                Debug.Log($"[Reroute] 経路から{minDist:F1}m離れました。リルート開始。");
+                _lastRerouteTime = Time.time;
+                yield return StartCoroutine(Reroute());
+            }
+        }
+    }
+
+    /// <summary>
+    /// ユーザーの現在地から経路の全セグメントへの最小距離(メートル)を返す。
+    /// </summary>
+    private float GetMinDistanceToRoute(double userLat, double userLng)
+    {
+        if (_currentRouteLatLngs == null || _currentRouteLatLngs.Count < 2)
+            return float.MaxValue;
+
+        double cosLat      = System.Math.Cos(userLat * System.Math.PI / 180.0);
+        double mpdLng      = 111320.0 * cosLat;
+        double px = userLng * mpdLng, py = userLat * 111320.0;
+
+        float minDist = float.MaxValue;
+        for (int i = 0; i < _currentRouteLatLngs.Count - 1; i++)
+        {
+            var a = _currentRouteLatLngs[i];
+            var b = _currentRouteLatLngs[i + 1];
+
+            double ax = a.longitude * mpdLng, ay = a.latitude * 111320.0;
+            double bx = b.longitude * mpdLng, by = b.latitude * 111320.0;
+            double abx = bx - ax, aby = by - ay;
+            double len2 = abx * abx + aby * aby;
+
+            double t = len2 < 1e-10 ? 0 :
+                System.Math.Max(0, System.Math.Min(1, ((px - ax) * abx + (py - ay) * aby) / len2));
+
+            double cx = ax + t * abx, cy = ay + t * aby;
+            double dx = px - cx,      dy = py - cy;
+            float  d  = (float)System.Math.Sqrt(dx * dx + dy * dy);
+
+            if (d < minDist) minDist = d;
+        }
+        return minDist;
+    }
+
+    /// <summary>
+    /// 移動を安全に停止し、現在の目的地へ新たなルートを取得して再描画する。
+    /// </summary>
+    private IEnumerator Reroute()
+    {
+        _isRerouting = true;
+        _isMoving    = false;  // UpdateMovement() を止める
+
+        SetStatusText("経路から外れました。新しいルートを計算中...");
+
+        // 移動プレハブを破棄（再描画時に新しいものが作られる）
+        if (_movingPrefab != null)
+        {
+            Destroy(_movingPrefab);
+            _movingPrefab = null;
+        }
+
+        // ルート再取得（DrawRoute内で既存アンカーはクリアされる）
+        yield return StartCoroutine(GetRouteAndLog(_currentDestination));
+
+        // 移動開始ボタンを有効化（ユーザーが確認してから再開できるように）
+        StartMovementButton.interactable = true;
+        SetStatusText("新しいルートが準備できました。「移動開始」を押して再開してください。");
+
+        _isRerouting = false;
+        Debug.Log("[Reroute] リルート完了。ユーザーの操作を待っています。");
     }
 
     // ─────────────────────────────────────────────
@@ -1302,10 +1516,18 @@ public class ARNavigationManager_snap : MonoBehaviour
         _isPaused = false; // 一時停止フラグをリセット
         _pausedTimeSeconds = 0; // 累積停止時間をリセット
         
-        // 予定到着時刻を設定（OnTimeモード用）
-        int durationSeconds = ParseDurationToSeconds(_routeDuration);
-        _plannedArrivalTime = System.DateTime.Now.AddSeconds(durationSeconds);
-        
+        // 予定到着時刻をドロップダウンから設定（OnTimeモード・速度の両方に使用）
+        _plannedArrivalTime = GetArrivalTimeFromDropdowns();
+        float remainingSec = (float)(_plannedArrivalTime - System.DateTime.Now).TotalSeconds;
+        if (remainingSec > 10f && _routeDistanceMeters > 0)
+        {
+            // 到着時刻から逆算した速度に更新
+            float arrivalSpeed = _routeDistanceMeters / remainingSec;
+            _moveSpeed = arrivalSpeed;
+            _baseSpeed = arrivalSpeed;
+            SpeedInputField.text = $"{_moveSpeed:F1} m/s";
+        }
+
         // 移動用プレハブを最初のアンカー位置に作成
         if (_routeAnchors.Count > 0 && AnchorPrefab != null)
         {
