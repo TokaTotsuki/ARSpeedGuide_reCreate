@@ -40,13 +40,7 @@ public class ARNavigationManager_snap : MonoBehaviour
     [Tooltip("同じGameObjectにアタッチしたSidewalkSnapper_fromJSONをセット")]
     public SidewalkSnapper_fromJSON SidewalkSnapper;
 
-    [Header("Route Comparison Visualization")]
-    [Tooltip("スナップ前経路を表示する別のLineRendererを持つGameObjecto")]
-    public GameObject PreSnapLineObject;
-    [Tooltip("スナップ前経路の表示・非表示を切り替えるトグルボタンをセット")]
-    public UnityEngine.UI.Button PreSnapToggleButton;
-    [Tooltip("トグルボタン内のテキスト")]
-    public TMPro.TMP_Text PreSnapToggleText;
+
 
     [Header("Navigation Settings")]
     public float MaxDistanceFromUser = 10.0f; // ユーザーから離れすぎと判断する距離（メートル）
@@ -75,11 +69,6 @@ public class ARNavigationManager_snap : MonoBehaviour
     private GameObject _movingPrefab; // 移動中のプレハブオブジェクト
     private Animator _movingAnimator; // 移動用プレハブのAnimator（任意）
     
-    // スナップ前経路関連
-    private LineRenderer _preSnapLineRenderer;
-    private Material _preSnapLineMaterial;
-    private bool _showPreSnapLine = false;
-    private List<LatLng> _preSnapPath;
 
     // ナビゲーションモード関連
     private NavigationMode _currentMode = NavigationMode.Guide;
@@ -104,8 +93,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         // ボタンにクリックイベントを登録
         NavigateButton.onClick.AddListener(OnNavigateButtonClick);
         StartMovementButton.onClick.AddListener(OnStartMovementClick);
-        if (PreSnapToggleButton != null)
-            PreSnapToggleButton.onClick.AddListener(OnTogglePreSnapLine);
+
 
         // 初期UI状態設定
         StartMovementButton.interactable = false;
@@ -159,28 +147,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             Debug.LogError("LineObjectが設定されていません。");
         }
 
-        // スナップ前経路表示用LineRendererの初期化
-        if (PreSnapLineObject != null)
-        {
-            _preSnapLineRenderer = PreSnapLineObject.GetComponent<LineRenderer>();
-            if (_preSnapLineRenderer == null)
-                _preSnapLineRenderer = PreSnapLineObject.AddComponent<LineRenderer>();
 
-            _preSnapLineMaterial = new Material(Shader.Find("Sprites/Default"));
-            _preSnapLineMaterial.color = new Color(1f, 0.3f, 0.3f, 0.85f); // 半透明赤
-            _preSnapLineRenderer.material = _preSnapLineMaterial;
-            _preSnapLineRenderer.startColor = new Color(1f, 0.3f, 0.3f, 0.85f);
-            _preSnapLineRenderer.endColor   = new Color(1f, 0.3f, 0.3f, 0.85f);
-            _preSnapLineRenderer.widthMultiplier = 0.08f; // スナップ後経路より小さく
-            _preSnapLineRenderer.useWorldSpace = true;
-            _preSnapLineRenderer.positionCount = 0;
-            PreSnapLineObject.SetActive(false); // 最初は非表示
-            Debug.Log("[PreSnapLine] Pre-snap LineRenderer initialized.");
-        }
-
-        // 初期トグルボタンテキストを設定
-        UpdatePreSnapToggleButtonText();
-        
         // AR Occlusion Managerの診断
         CheckOcclusionManager();
     }
@@ -591,9 +558,6 @@ public class ARNavigationManager_snap : MonoBehaviour
             decodedPath.Insert(0, currentLatLng);
             Debug.Log($"[Route] Added current location as first point: Lat={currentLatLng.latitude:F6}, Lng={currentLatLng.longitude:F6}");
             
-            // スナップ前の経路を保存（比較表示用）
-            _preSnapPath = new List<LatLng>(decodedPath);
-
             // 歩道スナップを適用（常に実行）
             if (SidewalkSnapper != null)
             {
@@ -607,10 +571,6 @@ public class ARNavigationManager_snap : MonoBehaviour
 
             SetStatusText($"{decodedPath.Count}個のポイントからなるルートをAR空間に描画します。");
             yield return StartCoroutine(DrawRoute(decodedPath));
-
-            // スナップ後の経路（DrawRouteで確定したワールド座標）を元に
-            // スナップ前経路のプレビューラインを更新
-            yield return StartCoroutine(DrawPreSnapRoute(_preSnapPath));
 
             Debug.Log($"[Route Success] Encoded Polyline: {encodedPolyline}");
             Debug.Log($"[Route Info] Distance: {_routeDistanceMeters}m, Duration: {_routeDuration}, Speed: {_moveSpeed:F2}m/s");
@@ -828,68 +788,6 @@ public class ARNavigationManager_snap : MonoBehaviour
         Debug.Log("[Reroute] リルート完了。ユーザーの操作を待っています。");
     }
 
-    // ─────────────────────────────────────────────
-    // スナップ前経路の可視化・トグル関連
-    // ─────────────────────────────────────────────
-
-    /// <summary>
-    /// スナップ前の経路（LatLng リスト）を ARCore Terrain Anchor で解決し
-    /// _preSnapLineRenderer に描画する。_showPreSnapLine フラグに従って表示を切り替える。
-    /// </summary>
-    private IEnumerator DrawPreSnapRoute(List<LatLng> prePath)
-    {
-        if (_preSnapLineRenderer == null || prePath == null || prePath.Count < 2)
-            yield break;
-
-        _preSnapLineRenderer.positionCount = 0;
-
-        // 各ポイントを Terrain Anchor で解決してワールド座標を取得
-        var worldPoints = new List<Vector3>();
-        foreach (var latlng in prePath)
-        {
-            var promise = AnchorManager.ResolveAnchorOnTerrainAsync(
-                latlng.latitude, latlng.longitude, 0.3, Quaternion.identity);
-            yield return promise;
-            if (promise.Result.TerrainAnchorState == TerrainAnchorState.Success
-                && promise.Result.Anchor != null)
-            {
-                worldPoints.Add(promise.Result.Anchor.transform.position);
-                // 不要になったアンカーオブジェクトは破棄（プレビューライン専用）
-                Destroy(promise.Result.Anchor.gameObject);
-            }
-        }
-
-        if (worldPoints.Count >= 2)
-        {
-            _preSnapLineRenderer.positionCount = worldPoints.Count;
-            _preSnapLineRenderer.SetPositions(worldPoints.ToArray());
-            Debug.Log($"[PreSnapLine] スナップ前経路を描画: {worldPoints.Count} 点");
-        }
-
-        // トグル状態に合わせて表示を更新
-        PreSnapLineObject.SetActive(_showPreSnapLine);
-    }
-
-    /// <summary>
-    /// トグルボタンが押されたときの処理: スナップ前経路の表示をON/OFFする。
-    /// </summary>
-    public void OnTogglePreSnapLine()
-    {
-        _showPreSnapLine = !_showPreSnapLine;
-        if (PreSnapLineObject != null)
-            PreSnapLineObject.SetActive(_showPreSnapLine);
-        UpdatePreSnapToggleButtonText();
-        Debug.Log($"[SidewalkSnap] スナップ前経路表示: {(_showPreSnapLine ? "ON" : "OFF")}");
-    }
-
-    /// <summary>
-    /// トグルボタンのテキストをフラグに合わせて更新する。
-    /// </summary>
-    private void UpdatePreSnapToggleButtonText()
-    {
-        if (PreSnapToggleText != null)
-            PreSnapToggleText.text = _showPreSnapLine ? "元ルート: 表示" : "元ルート: 非表示";
-    }
 
     /// <summary>
     /// Googleのエンコードされたポリライン文字列を緯度経度のリストにデコードします。
