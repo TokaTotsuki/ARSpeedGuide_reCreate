@@ -780,12 +780,11 @@ public class ARNavigationManager_snap : MonoBehaviour
         // ルート再取得（DrawRoute内で既存アンカーはクリアされる）
         yield return StartCoroutine(GetRouteAndLog(_currentDestination));
 
-        // 移動開始ボタンを有効化（ユーザーが確認してから再開できるように）
-        StartMovementButton.interactable = true;
-        SetStatusText("新しいルートが準備できました。「移動開始」を押して再開してください。");
-
+        // 自動で移動を再開する
         _isRerouting = false;
-        Debug.Log("[Reroute] リルート完了。ユーザーの操作を待っています。");
+        SetStatusText("新しいルートで移動を再開します。");
+        Debug.Log("[Reroute] リルート完了。移動を自動再開します。");
+        OnStartMovementClick();
     }
 
 
