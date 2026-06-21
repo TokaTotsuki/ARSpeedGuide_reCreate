@@ -24,7 +24,7 @@ public class ARNavigationManager_snap : MonoBehaviour
     public TMP_InputField DestinationInputField;
     public Button NavigateButton;
     public Button StartMovementButton;
-    public TMP_InputField SpeedInputField;
+    public TMP_Dropdown SpeedDropdown;
     public TMP_InputField DurationInputField; // 所要時間（読み取り専用・非表示）
     public TMP_Text StatusText;
     public TMP_Text RouteInfoText;
@@ -97,10 +97,8 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         // 初期UI状態設定
         StartMovementButton.interactable = false;
-        SpeedInputField.text = "1.0 m/s";
-
-        // 速度入力フィールドの変更イベントを登録
-        SpeedInputField.onEndEdit.AddListener(OnSpeedChanged);
+        // 速度ドロップダウンの初期化
+        InitSpeedDropdown();
 
         // 到着時刻ドロップダウンの初期化
         InitArrivalTimeDropdowns();
@@ -531,7 +529,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             
             // UI更新
             UpdateRouteInfo();
-            SpeedInputField.text = $"{_moveSpeed:F1} m/s";
+            SetSpeedDropdownToNearest(_moveSpeed);
 
             // 所要時間から到着時刻を計算してドロップダウンを更新
             {
@@ -597,6 +595,46 @@ public class ARNavigationManager_snap : MonoBehaviour
     // 到着時刻ドロップダウン関連
     // ─────────────────────────────────────────────────────────
 
+    // ─────────────────────────────────────────────────────────
+    // 速度ドロップダウン関連
+    // ─────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// 速度ドロップダウンの選択肢（0.4〜2.4 m/s, 0.2刻み）を生成してリスナーを登録する。
+    /// </summary>
+    private void InitSpeedDropdown()
+    {
+        if (SpeedDropdown == null) return;
+
+        SpeedDropdown.ClearOptions();
+        var opts = new List<string>();
+        for (float s = 0.4f; s <= 2.41f; s += 0.2f)
+            opts.Add($"{s:F1} m/s");
+        SpeedDropdown.AddOptions(opts);
+
+        // デフォルト 1.0 m/s → index = (1.0 - 0.4) / 0.2 = 3
+        SpeedDropdown.value = 3;
+        SpeedDropdown.onValueChanged.AddListener(OnSpeedDropdownChanged);
+
+        Debug.Log("[Speed] SpeedDropdown initialized (0.4–2.4 m/s, step 0.2).");
+    }
+
+    /// <summary>
+    /// 与えられた速度値に最も近いドロップダウン項目を選択する（リスナーは発火しない）。
+    /// </summary>
+    private void SetSpeedDropdownToNearest(float speed)
+    {
+        if (SpeedDropdown == null) return;
+
+        // index = round((speed - 0.4) / 0.2), clamp to [0, count-1]
+        int index = Mathf.Clamp(Mathf.RoundToInt((speed - 0.4f) / 0.2f), 0, SpeedDropdown.options.Count - 1);
+
+        // リスナーが二重発火しないよう一時解除してから値をセット
+        SpeedDropdown.onValueChanged.RemoveListener(OnSpeedDropdownChanged);
+        SpeedDropdown.value = index;
+        SpeedDropdown.onValueChanged.AddListener(OnSpeedDropdownChanged);
+    }
+
     /// <summary>
     /// 到着時刻ドロップダウン（時・分）の選択肢を生成してリスナーを登録する。
     /// アプリ起動時に一度だけ呼ぶ。
@@ -611,16 +649,16 @@ public class ARNavigationManager_snap : MonoBehaviour
         for (int h = 0; h < 24; h++) hourOpts.Add($"{h:D2}時");
         ArrivalHourDropdown.AddOptions(hourOpts);
 
-        // 分ドロップダウン: 0, 5, 10, ..., 55
+        // 分ドロップダウン: 0, 2, 4, ..., 58
         ArrivalMinuteDropdown.ClearOptions();
         var minOpts = new List<string>();
-        for (int m = 0; m < 60; m += 5) minOpts.Add($"{m:D2}分");
+        for (int m = 0; m < 60; m += 2) minOpts.Add($"{m:D2}分");
         ArrivalMinuteDropdown.AddOptions(minOpts);
 
-        // 現在時刻の5分後を初期値にセット
-        var init = System.DateTime.Now.AddMinutes(5);
+        // 現在時刻の2分後を初期値にセット
+        var init = System.DateTime.Now.AddMinutes(2);
         ArrivalHourDropdown.value   = init.Hour;
-        ArrivalMinuteDropdown.value = init.Minute / 5;
+        ArrivalMinuteDropdown.value = init.Minute / 2;
 
         // 変更イベントを登録
         ArrivalHourDropdown.onValueChanged.AddListener(_ => OnArrivalDropdownChanged());
@@ -637,12 +675,12 @@ public class ARNavigationManager_snap : MonoBehaviour
         if (ArrivalHourDropdown == null || ArrivalMinuteDropdown == null) return;
 
         var arrival = System.DateTime.Now.AddSeconds(durationSeconds);
-        // 5分単位に丸める
-        int roundedMinute = Mathf.RoundToInt(arrival.Minute / 5f) * 5;
-        if (roundedMinute >= 60) { roundedMinute = 55; }
+        // 2分単位に丸める
+        int roundedMinute = Mathf.RoundToInt(arrival.Minute / 2f) * 2;
+        if (roundedMinute >= 60) { roundedMinute = 58; }
 
         ArrivalHourDropdown.value   = arrival.Hour;
-        ArrivalMinuteDropdown.value = roundedMinute / 5;
+        ArrivalMinuteDropdown.value = roundedMinute / 2;
 
         Debug.Log($"[ArrivalTime] Dropdowns updated to estimated arrival: {arrival:HH:mm}");
     }
@@ -661,7 +699,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         }
 
         int hour   = ArrivalHourDropdown.value;           // 0-23
-        int minute = ArrivalMinuteDropdown.value * 5;     // 0,5,...,55
+        int minute = ArrivalMinuteDropdown.value * 2;     // 0,2,...,58
 
         var today   = System.DateTime.Today.AddHours(hour).AddMinutes(minute);
         // 選択時刻が現在時刻より1分以上前なら翌日とみなす
@@ -684,7 +722,8 @@ public class ARNavigationManager_snap : MonoBehaviour
         _baseSpeed  = newSpeed;
         _routeDuration = $"{(int)remaining}s";
 
-        SpeedInputField.text = $"{newSpeed:F1} m/s";
+        // 速度ドロップダウンを最も近い値に更新
+        SetSpeedDropdownToNearest(newSpeed);
         if (DurationInputField != null)
             DurationInputField.text = FormatDurationSeconds((int)remaining);
 
@@ -1222,29 +1261,25 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// <summary>
     /// 速度入力フィールド変更時のハンドラー（リアルタイム変更）
     /// </summary>
-    private void OnSpeedChanged(string speedText)
+    private void OnSpeedDropdownChanged(int index)
     {
-        // 単位を除去してパース
-        string cleanText = speedText.Replace(" m/s", "").Replace("m/s", "").Trim();
-        if (float.TryParse(cleanText, out float inputSpeed) && inputSpeed > 0)
+        // index 0 = 0.4m/s, step 0.2 → speed = 0.4 + index * 0.2
+        float inputSpeed = 0.4f + index * 0.2f;
+        _moveSpeed = inputSpeed;
+        _baseSpeed = inputSpeed;
+        _lastManualInput = LastManualInput.Speed;
+
+        Debug.Log($"[Navigation] Speed dropdown changed: {_moveSpeed:F1}m/s");
+
+        // 速度から所要時間を再計算してDurationInputFieldを更新
+        if (DurationInputField != null && _routeDistanceMeters > 0)
         {
-            _moveSpeed = inputSpeed;
-            _baseSpeed = inputSpeed; // 基本速度も更新
-            _lastManualInput = LastManualInput.Speed; // 速度が最後に変更された
-            
-            Debug.Log($"[Navigation] Speed changed: {_moveSpeed:F1}m/s (isMoving: {_isMoving})");
-            
-            // 速度から所要時間を再計算してDurationInputFieldを更新
-            if (DurationInputField != null && _routeDistanceMeters > 0)
-            {
-                int calculatedSeconds = Mathf.RoundToInt(_routeDistanceMeters / inputSpeed);
-                DurationInputField.text = FormatDurationSeconds(calculatedSeconds);
-                _routeDuration = $"{calculatedSeconds}s";
-            }
-            
-            // ルート情報を更新
-            UpdateRouteInfo();
+            int calculatedSeconds = Mathf.RoundToInt(_routeDistanceMeters / inputSpeed);
+            DurationInputField.text = FormatDurationSeconds(calculatedSeconds);
+            _routeDuration = $"{calculatedSeconds}s";
         }
+
+        UpdateRouteInfo();
     }
     
     /// <summary>
@@ -1265,8 +1300,8 @@ public class ARNavigationManager_snap : MonoBehaviour
             
             Debug.Log($"[Navigation] Duration changed: {seconds}s, calculated speed: {calculatedSpeed:F1}m/s (isMoving: {_isMoving})");
             
-            // 速度フィールドを更新
-            SpeedInputField.text = $"{calculatedSpeed:F1} m/s";
+            // 速度ドロップダウンを更新
+            SetSpeedDropdownToNearest(calculatedSpeed);
             
             // ルート情報を更新
             UpdateRouteInfo();
@@ -1400,12 +1435,12 @@ public class ARNavigationManager_snap : MonoBehaviour
             return;
         }
         
-        // 入力フィールドから速度を取得（単位を除去してからパース）
-        string speedText = SpeedInputField.text.Replace(" m/s", "").Replace("m/s", "").Trim();
-        if (float.TryParse(speedText, out float inputSpeed) && inputSpeed > 0)
+        // ドロップダウンから速度を取得
+        if (SpeedDropdown != null)
         {
+            float inputSpeed = 0.4f + SpeedDropdown.value * 0.2f;
             _moveSpeed = inputSpeed;
-            _baseSpeed = inputSpeed; // 基本速度として保存
+            _baseSpeed = inputSpeed;
         }
         
         _isMoving = true;
@@ -1418,11 +1453,11 @@ public class ARNavigationManager_snap : MonoBehaviour
         float remainingSec = (float)(_plannedArrivalTime - System.DateTime.Now).TotalSeconds;
         if (remainingSec > 10f && _routeDistanceMeters > 0)
         {
-            // 到着時刻から逆算した速度に更新
+            // 到着時刻から逆算した速度に更新し、ドロップダウンに反映
             float arrivalSpeed = _routeDistanceMeters / remainingSec;
             _moveSpeed = arrivalSpeed;
             _baseSpeed = arrivalSpeed;
-            SpeedInputField.text = $"{_moveSpeed:F1} m/s";
+            SetSpeedDropdownToNearest(arrivalSpeed);
         }
 
         // 移動用プレハブを最初のアンカー位置に作成
