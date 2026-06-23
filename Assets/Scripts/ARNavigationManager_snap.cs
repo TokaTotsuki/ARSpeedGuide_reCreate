@@ -808,6 +808,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         _isMoving    = false;  // UpdateMovement() を止める
 
         SetStatusText("経路から外れました。新しいルートを計算中...");
+        Debug.Log("[Reroute] リルート開始。ルート再取得を開始します。");
 
         // 移動プレハブを破棄（再描画時に新しいものが作られる）
         if (_movingPrefab != null)
@@ -817,12 +818,37 @@ public class ARNavigationManager_snap : MonoBehaviour
         }
 
         // ルート再取得（DrawRoute内で既存アンカーはクリアされる）
+        // DrawRouteはyield breakで即返り、アンカー解決はコールバックで非同期に完了する
+        StartMovementButton.interactable = false; // 完了検知のためフラグをリセット
         yield return StartCoroutine(GetRouteAndLog(_currentDestination));
+
+        Debug.Log("[Reroute] GetRouteAndLog完了。アンカー解決を待機します...");
+        SetStatusText("新しいルートのアンカーを配置中...");
+
+        // StartMovementButton.interactable が true になるまで待機（DrawRouteコールバックで設定される）
+        float waitTimeout = 30f;
+        float waited = 0f;
+        while (!StartMovementButton.interactable && waited < waitTimeout)
+        {
+            waited += Time.deltaTime;
+            if (Mathf.FloorToInt(waited) != Mathf.FloorToInt(waited - Time.deltaTime))
+                Debug.Log($"[Reroute] アンカー待機中... {waited:F0}s / {_routeAnchors.Count}個配置済み");
+            yield return null;
+        }
+
+        if (!StartMovementButton.interactable)
+        {
+            Debug.LogError($"[Reroute] タイムアウト: {waitTimeout}s 経過してもアンカーが準備できませんでした。アンカー数: {_routeAnchors.Count}");
+            SetStatusText("リルート失敗: アンカー配置タイムアウト");
+            _isRerouting = false;
+            yield break;
+        }
+
+        Debug.Log($"[Reroute] アンカー解決完了 ({_routeAnchors.Count}個)。移動を自動再開します。");
 
         // 自動で移動を再開する
         _isRerouting = false;
         SetStatusText("新しいルートで移動を再開します。");
-        Debug.Log("[Reroute] リルート完了。移動を自動再開します。");
         OnStartMovementClick();
     }
 
