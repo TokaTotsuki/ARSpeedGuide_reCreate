@@ -901,6 +901,7 @@ public class ARNavigationManager_snap : MonoBehaviour
 
     /// <summary>
     /// デコードされたルートパスに基づいて、AR空間にアンカーを設置します。
+    /// A案: アンカーを1点ずつ順次解決することで描画順序を保証します。
     /// </summary>
     /// <param name="routePath">緯度経度のリスト</param>
     private IEnumerator DrawRoute(List<LatLng> routePath)
@@ -910,53 +911,43 @@ public class ARNavigationManager_snap : MonoBehaviour
             Debug.LogError("AnchorPrefabが設定されていません。");
             yield break;
         }
+
         // 既存のアンカーをクリア
         foreach (var anchor in _routeAnchors)
-        {
             Destroy(anchor.gameObject);
-        }
         _routeAnchors.Clear();
-        _routePoints.Clear(); // ルートポイントもクリア
+        _routePoints.Clear();
 
         // LineRendererをリセット
         if (_lineRenderer != null)
-        {
             _lineRenderer.positionCount = 0;
-        }
 
-        int totalPoints = routePath.Count;
-        int resolvedCount = 0;
+        int total = routePath.Count;
+        Debug.Log($"[DrawRoute] 順次アンカー解決を開始。合計 {total} 点");
 
-        // パス上の各ポイントにアンカーを作成（並列処理）
-        for (int i = 0; i < routePath.Count; i++)
+        // ─── A案: 1点ずつ順番に解決 ───────────────────────
+        for (int i = 0; i < total; i++)
         {
-            int index = i; // ローカル変数にコピー
-            bool isCurrentLocation = (index == 0); // 最初のポイントは現在地
-            StartCoroutine(ResolveAndAddAnchor(routePath[index], totalPoints, isCurrentLocation, () => {
-                resolvedCount++;
-                if (resolvedCount == totalPoints)
-                {
-                    // 全アンカー配置完了後にLineRendererを更新
-                    UpdateLineRendererOnce();
-                    int successCount = _routeAnchors.Count;
-                    if (successCount > 0)
-                    {
-                        SetStatusText($"{successCount}個のアンカーをAR空間に配置しました。");
-                        Debug.Log($"[DrawRoute] Successfully created {successCount} anchors.");
-                        
-                        // 移動システムのUI状態を更新
-                        StartMovementButton.interactable = true;
-                        Debug.Log($"[Movement System] Route ready with {_routePoints.Count} points for movement");
-                    }
-                    else
-                    {
-                        SetStatusText("アンカーの作成に失敗しました。ログを確認してください。");
-                        Debug.LogError("[DrawRoute] Failed to create any anchors.");
-                    }
-                }
-            }));
+            bool isCurrentLocation = (i == 0);
+            SetStatusText($"アンカーを配置中... ({i + 1}/{total})");
+            yield return StartCoroutine(ResolveAndAddAnchorSequential(routePath[i], isCurrentLocation));
         }
-        yield break;
+        // ────────────────────────────────────────────────────
+
+        int successCount = _routeAnchors.Count;
+        if (successCount > 0)
+        {
+            UpdateLineRendererOnce();
+            SetStatusText($"{successCount}個のアンカーをAR空間に配置しました。");
+            Debug.Log($"[DrawRoute] 完了: {successCount}/{total} アンカー配置成功");
+            StartMovementButton.interactable = true;
+            Debug.Log($"[Movement System] Route ready with {_routePoints.Count} points for movement");
+        }
+        else
+        {
+            SetStatusText("アンカーの作成に失敗しました。ログを確認してください。");
+            Debug.LogError("[DrawRoute] Failed to create any anchors.");
+        }
     }
 
     /// <summary>
@@ -1067,22 +1058,69 @@ public class ARNavigationManager_snap : MonoBehaviour
     }
 
     /// <summary>
+    /// A案: 単一アンカーを順次解決して追加します。DrawRoute（順次版）から呼ばれます。
+    /// </summary>
+    private IEnumerator ResolveAndAddAnchorSequential(LatLng point, bool isCurrentLocation)
+    {
+        Quaternion rotation = Quaternion.Euler(0f, 90f, 0f);
+        var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 0.2, rotation);
+        yield return promise;
+        var result = promise.Result;
+
+        if (result.TerrainAnchorState == TerrainAnchorState.Success && result.Anchor != null)
+        {
+            Debug.Log($"[Anchor] 解決成功 [{_routeAnchors.Count}] TrackingState:{result.Anchor.trackingState}");
+
+            // アンカーを世界座標系のルートに移動（親子関係を解除）
+            result.Anchor.transform.SetParent(null, true);
+
+            // ワールド座標をルートポイントに追加
+            _routePoints.Add(result.Anchor.transform.position);
+
+            // 現在地（最初のポイント）のみキャラクタープレハブを配置
+            if (isCurrentLocation && AnchorPrefab != null)
+            {
+                GameObject anchorObject = Instantiate(AnchorPrefab);
+                anchorObject.transform.SetParent(result.Anchor.transform, false);
+                anchorObject.transform.localPosition = Vector3.zero;
+                anchorObject.transform.localRotation = Quaternion.identity;
+                anchorObject.transform.localScale    = new Vector3(1.5f, 1.5f, 1.5f);
+
+                foreach (var sr in anchorObject.GetComponentsInChildren<SkinnedMeshRenderer>())
+                    sr.updateWhenOffscreen = true;
+
+                _currentLocationAnchor    = result.Anchor;
+                _currentLocationCharacter = anchorObject;
+
+                Debug.Log($"[DrawRoute] 現在地キャラクター配置完了 Lat:{point.latitude:F6} Lng:{point.longitude:F6}");
+            }
+
+            _routeAnchors.Add(result.Anchor);
+        }
+        else
+        {
+            Debug.LogWarning($"[DrawRoute] アンカー解決失敗 点{_routeAnchors.Count} ({point.latitude:F6},{point.longitude:F6}) 状態:{result.TerrainAnchorState}");
+        }
+    }
+
+    /// <summary>
     /// LineRendererの頂点位置をアンカーの位置に合わせて更新します（毎フレーム）。
+    /// B案: trackingState が Tracking のアンカーのみ位置を更新する。
+    /// Lost/Limited のアンカーは前回位置をそのまま保持する。
     /// </summary>
     private void UpdateLineRenderer()
     {
-        if (_lineRenderer != null && _routeAnchors != null && _routeAnchors.Count > 1)
+        if (_lineRenderer == null || _routeAnchors == null || _routeAnchors.Count < 2) return;
+
+        if (_lineRenderer.positionCount != _routeAnchors.Count)
+            _lineRenderer.positionCount = _routeAnchors.Count;
+
+        for (int i = 0; i < _routeAnchors.Count; i++)
         {
-            // LineRendererの頂点数が正しく設定されているか確認
-            if (_lineRenderer.positionCount != _routeAnchors.Count)
-            {
-                _lineRenderer.positionCount = _routeAnchors.Count;
-            }
-            // 各アンカーの現在のTransform位置でLineRendererの頂点を更新
-            for (int i = 0; i < _routeAnchors.Count; i++)
-            {
+            // B案: Tracking 状態のアンカーのみ位置を更新。
+            // Lost/Limited の場合は前回の頂点位置をそのまま保持する。
+            if (_routeAnchors[i].trackingState == TrackingState.Tracking)
                 _lineRenderer.SetPosition(i, _routeAnchors[i].transform.position);
-            }
         }
     }
 
