@@ -49,6 +49,16 @@ public class ARNavigationManager_snap : MonoBehaviour
     public float SpeedBoostMultiplier = 2.0f; // 追い越され防止時の速度倍率
     public float BaseWalkAnimationSpeed = 1.2f; // アニメーション速度の基準となる移動速度（m/s）
 
+    [Header("Overtake Settings")]
+    [Tooltip("ユーザーがキャラよりこの距離以上前に出たら「追い越し」と判定（経路上距離 m）")]
+    public float OvertakeDistanceThreshold = 2.0f;
+    [Tooltip("追い越され時のブースト倍率（指定時間内に追いつかなければワープする）")]
+    public float OvertakeBoostMultiplier = 3.0f;
+    [Tooltip("ブーストしてもこの秒数内に追いつかなければワープする（秒）")]
+    public float WarpAfterSeconds = 4.0f;
+    [Tooltip("ワープ後のキャラクター位置: 現在速度でこの秒数分先（秒）")]
+    public float WarpLeadSeconds = 5.0f;
+
     // 検索結果を保持する変数
     private NewPlace _foundPlace;
     private ARGeospatialAnchor _currentLocationAnchor; // 現在地を示すアンカーを保持する変数
@@ -86,7 +96,11 @@ public class ARNavigationManager_snap : MonoBehaviour
     private const float RerouteCooldown  = 30f;      // 連続リルート防止クールダウン (秒)
     private float _lastRerouteTime = -999f;
     private bool  _isRerouting = false;
-    
+
+    // 追い越し検知関連
+    private bool  _isOvertaking = false;        // 追い越しブースト中フラグ
+    private float _overtakeStartTime = 0f;      // 追い越し開始時刻
+
 
     private void Start()
     {
@@ -1272,20 +1286,75 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// <summary>
     /// ユーザー（カメラ）とキャラクターの水平距離を取得
     /// </summary>
+    /// <summary>
+    /// ユーザー位置（カメラ）を経路ライン上に投影し、
+    /// 経路上の近接点と近接点の progress 値を返す。
+    /// 戻り値: (projectedPoint, progressOnRoute)
+    /// </summary>
+    private (Vector3 point, float progress) GetProjectedProgressOnRoute(List<Vector3> routePoints)
+    {
+        if (routePoints == null || routePoints.Count < 2)
+            return (Vector3.zero, 0f);
+
+        Vector3 userPos = Camera.main.transform.position;
+        userPos.y = 0f; // 高さを無視
+
+        // 総距離を計算
+        float totalDist = 0f;
+        for (int i = 0; i < routePoints.Count - 1; i++)
+            totalDist += Vector3.Distance(routePoints[i], routePoints[i + 1]);
+        if (totalDist < 0.001f) return (routePoints[0], 0f);
+
+        float bestDist       = float.MaxValue;
+        float bestAccumDist  = 0f;
+        Vector3 bestPoint    = routePoints[0];
+
+        float accumulated = 0f;
+        for (int i = 0; i < routePoints.Count - 1; i++)
+        {
+            Vector3 a = routePoints[i];     a.y = 0f;
+            Vector3 b = routePoints[i + 1]; b.y = 0f;
+            float segLen = Vector3.Distance(a, b);
+            if (segLen < 0.001f) { accumulated += segLen; continue; }
+
+            // スカラー投影で最近点を求める
+            float t = Mathf.Clamp01(Vector3.Dot(userPos - a, b - a) / (segLen * segLen));
+            Vector3 proj = a + t * (b - a);
+            float dist   = Vector3.Distance(userPos, proj);
+
+            if (dist < bestDist)
+            {
+                bestDist      = dist;
+                bestPoint     = proj;
+                bestAccumDist = accumulated + t * segLen;
+            }
+            accumulated += segLen;
+        }
+
+        float bestProgress = bestAccumDist / totalDist;
+        return (bestPoint, bestProgress);
+    }
+
+    /// <summary>
+    /// ユーザーとキャラクターの「経路上距離」を返す。
+    /// スマホ位置をそのまま使わず、経路上の投影点で計算する。
+    /// </summary>
     private float GetDistanceFromUser()
     {
         if (_movingPrefab == null || Camera.main == null) return 0f;
-        
-        // Y軸（高さ）を無視した水平距離を計算
-        Vector3 userPos = Camera.main.transform.position;
-        Vector3 characterPos = _movingPrefab.transform.position;
-        
-        userPos.y = 0;
-        characterPos.y = 0;
-        
-        return Vector3.Distance(userPos, characterPos);
+
+        // ルートポイントを取得
+        var pts = new List<Vector3>();
+        foreach (var a in _routeAnchors) pts.Add(a.transform.position);
+        if (pts.Count < 2) return 0f;
+
+        // ユーザーの経路上投影点とキャラクター位置の距離（どちらもY無視）
+        var (projPoint, _) = GetProjectedProgressOnRoute(pts);
+        projPoint.y = 0f;
+        Vector3 charPos = _movingPrefab.transform.position; charPos.y = 0f;
+        return Vector3.Distance(projPoint, charPos);
     }
-    
+
     /// <summary>
     /// 現在の移動速度に応じてアニメーション再生速度を更新
     /// </summary>
@@ -1646,48 +1715,75 @@ public class ARNavigationManager_snap : MonoBehaviour
             Debug.Log($"[Navigation] Character paused - User too far: {distanceFromUser:F1}m (threshold: {MaxDistanceFromUser:F1}m)");
             return; // 一時停止中は移動処理をスキップ
         }
-        // 追い越されそうな場合：速度UP（デモ用：時刻順守モードでは無効化）
-        else if (distanceFromUser < MinDistanceFromUser && _currentMode != NavigationMode.OnTime)
+        // 追い越し検知：ユーザーの経路上近接点 vs キャラクターの progress を比較
+        var currentRoutePtsForProjection = new List<Vector3>();
+        for (int i = 0; i < _routeAnchors.Count; i++)
+            currentRoutePtsForProjection.Add(_routeAnchors[i].transform.position);
+
+        var (_, userProgress) = GetProjectedProgressOnRoute(currentRoutePtsForProjection);
+        float charProgress   = _currentRouteProgress;
+
+        // 経路上距離差（プラスならユーザーが前）
+        float totalDist3D = 0f;
+        for (int i = 0; i < currentRoutePtsForProjection.Count - 1; i++)
+            totalDist3D += Vector3.Distance(currentRoutePtsForProjection[i], currentRoutePtsForProjection[i + 1]);
+        float progressDiffMeters = (userProgress - charProgress) * totalDist3D;
+
+        if (progressDiffMeters > OvertakeDistanceThreshold)
         {
-            // 速度を一時的にブースト（OnTimeモードの速度計算より優先）
-            float boostedSpeed = _baseSpeed * SpeedBoostMultiplier;
-            _moveSpeed = boostedSpeed;
-            
-            // アニメーション速度も連動
-            UpdateAnimationSpeed();
-            
-            // ルート情報を更新
-            UpdateRouteInfo();
-            
-            // デバッグログ（毎フレーム確認用）
-            Debug.Log($"[Navigation] ⚡ Speed boost active! - User distance: {distanceFromUser:F1}m (threshold: {MinDistanceFromUser:F1}m), Boosted speed: {_moveSpeed:F1}m/s (base: {_baseSpeed:F1}m/s, multiplier: {SpeedBoostMultiplier}x)");
+            // ユーザーがキャラより OvertakeDistanceThreshold 以上前にいる：追い越され状態
+            if (!_isOvertaking)
+            {
+                _isOvertaking   = true;
+                _overtakeStartTime = Time.time;
+                Debug.Log($"[Overtake] 追い越され検知！ 経路上距離差={progressDiffMeters:F1}m ブースト開始");
+            }
+
+            float overtakeElapsed = Time.time - _overtakeStartTime;
+
+            if (overtakeElapsed >= WarpAfterSeconds)
+            {
+                // 一定時間内に追いつけなかった→ワープ
+                float warpProgress = Mathf.Min(1f,
+                    userProgress + (_moveSpeed * WarpLeadSeconds) / Mathf.Max(totalDist3D, 0.001f));
+                _currentRouteProgress = warpProgress;
+                _isOvertaking = false;
+                Debug.Log($"[Overtake] ワープ実行！ progress {charProgress:F3} → {warpProgress:F3}");
+            }
+            else
+            {
+                // ブースト模式
+                _moveSpeed = _baseSpeed * OvertakeBoostMultiplier;
+                UpdateAnimationSpeed();
+                if (Time.frameCount % 60 == 0)
+                    Debug.Log($"[Overtake] ブースト中 {overtakeElapsed:F1}s/{WarpAfterSeconds:F1}s 速度={_moveSpeed:F1}m/s 距離差={progressDiffMeters:F1}m");
+            }
         }
-        // 適切な距離：通常速度
         else
         {
-            // OnTimeモードでは速度を再計算、Guideモードでは基本速度を維持
+            // 追い越され状態を解除
+            if (_isOvertaking)
+            {
+                _isOvertaking = false;
+                Debug.Log("[Overtake] 追い越され状態解除");
+            }
+
+            // 通常速度処理：OnTimeモードでは到着時刻から逆算、Guideモードでは基本速度を維持
             if (_currentMode == NavigationMode.OnTime)
             {
                 RecalculateSpeedForOnTimeMode();
-                // ルート情報を更新
                 UpdateRouteInfo();
-                // 5秒ごとにログ出力
                 if (Time.frameCount % 300 == 0)
-                {
                     Debug.Log($"[Navigation] Normal speed (OnTime) - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
-                }
             }
             else
             {
                 _moveSpeed = _baseSpeed; // 通常速度に戻す
-                // ルート情報を更新
                 UpdateRouteInfo();
             }
-            
-            // アニメーション速度を更新
             UpdateAnimationSpeed();
         }
-        
+
         // LineRendererと同じアンカー座標を使用してルート計算
         List<Vector3> currentRoutePoints = new List<Vector3>();
         for (int i = 0; i < _routeAnchors.Count; i++)
