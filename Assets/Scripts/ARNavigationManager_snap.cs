@@ -139,19 +139,20 @@ public class ARNavigationManager_snap : MonoBehaviour
             }
             else
             {
-                // LineRenderer用のマテリアルを作成（矢羽根柄の点線用）
+                // LineRenderer用のマテリアルを作成（ドット点線用）
                 _lineMaterial = new Material(Shader.Find("Unlit/Transparent"));
-                
-                // 矢羽根柄のテクスチャを生成
-                Texture2D arrowTexture = CreateArrowDashedTexture(256, 64);
-                _lineMaterial.mainTexture = arrowTexture;
-                _lineMaterial.mainTextureScale = new Vector2(LineTextureScale, 1);
+
+                // ドットテクスチャを生成
+                Texture2D dotTexture = CreateDotTexture(64, 64);
+                _lineMaterial.mainTexture = dotTexture;
+                _lineMaterial.mainTextureScale = new Vector2(LineTextureScale, 1f);
                 _lineMaterial.color = Color.white;
-                
+
                 _lineRenderer.material = _lineMaterial;
-                _lineRenderer.textureMode = LineTextureMode.Tile; // タイルモードに設定
+                // RepeatPerSegment: 各セグメントに均等にテクスチャを割り当てる→回転が起こりにくい
+                _lineRenderer.textureMode = LineTextureMode.RepeatPerSegment;
                 _lineRenderer.positionCount = 0;
-                Debug.Log("[LineRenderer] Material initialized with arrow dashed pattern.");
+                Debug.Log("[LineRenderer] Material initialized with dot pattern.");
             }
         }
         else
@@ -1172,73 +1173,36 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// <summary>
     /// 矢羽根柄の点線テクスチャを生成
     /// </summary>
-    private Texture2D CreateArrowDashedTexture(int width, int height)
+    /// <summary>
+    /// スムーズな円ドットテクスチャを生成する。
+    /// 中心からの距離に応じたガウスフォールオフでエッジを漪らかにする。
+    /// </summary>
+    private Texture2D CreateDotTexture(int width, int height)
     {
-        Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
-        texture.wrapMode = TextureWrapMode.Repeat;
-        texture.filterMode = FilterMode.Bilinear;
-        
-        // 背景を透明に
-        Color transparent = new Color(0, 0, 0, 0);
-        Color arrowColor = new Color(0.2f, 0.5f, 1.0f, 1.0f); // 青色
-        
+        Texture2D tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
+        tex.wrapMode   = TextureWrapMode.Repeat;
+        tex.filterMode = FilterMode.Bilinear;
+
+        float cx = width  * 0.5f;
+        float cy = height * 0.5f;
+        // テクスチャ幅の 42% を半径にする（左右に進行方向の空白を残す）
+        float radius    = height * 0.42f;
+        float feather   = height * 0.08f; // エッジのサラフ営域
+
         for (int y = 0; y < height; y++)
         {
             for (int x = 0; x < width; x++)
             {
-                texture.SetPixel(x, y, transparent);
+                float dist = Mathf.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
+                // 半径内でアルファが1、フェザー領域でスムーズに減衰
+                float alpha = 1f - Mathf.Clamp01((dist - (radius - feather)) / feather);
+                // ドット色: 青白色が視認性高い
+                Color c = new Color(1f, 1f, 1f, alpha);
+                tex.SetPixel(x, y, c);
             }
         }
-        
-        // 矢羽根（シェブロン）パターンを描画
-        int arrowCount = 3; // 3つの矢印を配置
-        int arrowSpacing = width / arrowCount;
-        
-        for (int i = 0; i < arrowCount; i++)
-        {
-            int arrowX = i * arrowSpacing;
-            DrawChevron(texture, arrowX, height / 2, 150, 300, arrowColor);
-        }
-        
-        texture.Apply();
-        return texture;
-    }
-    
-    /// <summary>
-    /// シェブロン（矢印）を描画
-    /// </summary>
-    private void DrawChevron(Texture2D texture, int centerX, int centerY, int width, int height, Color color)
-    {
-        int halfWidth = width / 2;
-        int halfHeight = height / 2;
-        
-        // 右向きシェブロン（>形状）を描画 - X軸を反転して進行方向に合わせる
-        for (int y = -halfHeight; y <= halfHeight; y++)
-        {
-            for (int x = -halfWidth; x <= 0; x++)
-            {
-                // 上半分の斜線（左上から中央へ）
-                if (y < 0 && x <= y && x >= y - 8)
-                {
-                    int px = centerX + x;
-                    int py = centerY + y;
-                    if (px >= 0 && px < texture.width && py >= 0 && py < texture.height)
-                    {
-                        texture.SetPixel(px, py, color);
-                    }
-                }
-                // 下半分の斜線（中央から左下へ）
-                else if (y >= 0 && x <= -y && x >= -y - 8)
-                {
-                    int px = centerX + x;
-                    int py = centerY + y;
-                    if (px >= 0 && px < texture.width && py >= 0 && py < texture.height)
-                    {
-                        texture.SetPixel(px, py, color);
-                    }
-                }
-            }
-        }
+        tex.Apply();
+        return tex;
     }
 
     // ========================================
