@@ -67,7 +67,8 @@ public class ARNavigationManager_snap : MonoBehaviour
     private LineRenderer _lineRenderer; // LineRendererコンポーネント
     private Material _lineMaterial; // LineRenderer用のマテリアル
     [Header("Line Settings")]
-    public float LineTextureScale = 1.5f; // テクスチャのタイリングスケール（矢印の密度）
+    [Tooltip("ドットの間隔: 値が大きいほど密になる（目安: 2=0.5mおき、1=1mおき）")]
+    public float LineTextureScale = 2.0f; // ドット間隔スケール（Tileモード: 1m当たりの繰り返し数）
 
     // 移動システム関連
     private List<Vector3> _routePoints = new List<Vector3>(); // ルートのワールド座標ポイント
@@ -149,8 +150,10 @@ public class ARNavigationManager_snap : MonoBehaviour
                 _lineMaterial.color = Color.white;
 
                 _lineRenderer.material = _lineMaterial;
-                // RepeatPerSegment: 各セグメントに均等にテクスチャを割り当てる→回転が起こりにくい
-                _lineRenderer.textureMode = LineTextureMode.RepeatPerSegment;
+                // Tile: 世界座標(m)に対して一定間隔でドットを配置する。
+                // 円ドットは回転対称なのでTileにしても「クルクル」は起きない。
+                // RepeatPerSegmentはアンカー間隔に依存して引き延ばされるため使わない。
+                _lineRenderer.textureMode = LineTextureMode.Tile;
                 _lineRenderer.positionCount = 0;
                 Debug.Log("[LineRenderer] Material initialized with dot pattern.");
             }
