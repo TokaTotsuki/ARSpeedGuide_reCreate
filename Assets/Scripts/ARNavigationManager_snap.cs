@@ -819,6 +819,7 @@ public class ARNavigationManager_snap : MonoBehaviour
 
     /// <summary>
     /// 移動を安全に停止し、現在の目的地へ新たなルートを取得して再描画する。
+    /// リルート後の描画安定性のため、Geospatial精度確認・リソース解放待機を行う。
     /// </summary>
     private IEnumerator Reroute()
     {
@@ -826,25 +827,69 @@ public class ARNavigationManager_snap : MonoBehaviour
         _isMoving    = false;  // UpdateMovement() を止める
 
         SetStatusText("経路から外れました。新しいルートを計算中...");
-        Debug.Log("[Reroute] リルート開始。ルート再取得を開始します。");
+        Debug.Log("[Reroute] リルート開始。");
 
-        // 移動プレハブを破棄（再描画時に新しいものが作られる）
+        // ── C: 移動プレハブと現在地キャラクターを明示的に破棄 ──
         if (_movingPrefab != null)
         {
             Destroy(_movingPrefab);
             _movingPrefab = null;
         }
+        if (_currentLocationCharacter != null)
+        {
+            Destroy(_currentLocationCharacter);
+            _currentLocationCharacter = null;
+        }
+        _currentLocationAnchor = null;
 
-        // ルート再取得（DrawRoute内で既存アンカーはクリアされる）
-        // DrawRouteはyield breakで即返り、アンカー解決はコールバックで非同期に完了する
-        StartMovementButton.interactable = false; // 完了検知のためフラグをリセット
+        // ── B: 既存アンカーを破棄し、ネイティブリソース解放のため待機 ──
+        if (_routeAnchors != null && _routeAnchors.Count > 0)
+        {
+            foreach (var anchor in _routeAnchors)
+            {
+                if (anchor != null) Destroy(anchor.gameObject);
+            }
+            _routeAnchors.Clear();
+            _routePoints.Clear();
+            if (_lineRenderer != null) _lineRenderer.positionCount = 0;
+
+            Debug.Log("[Reroute] 旧アンカー破棄完了。ネイティブリソース解放を待機...");
+            yield return new WaitForSeconds(1.0f); // 1秒待機でリソース解放を促す
+        }
+
+        // ── A: Geospatial精度が十分になるまで待機 ──
+        if (EarthManager != null && EarthManager.EarthTrackingState == TrackingState.Tracking)
+        {
+            const float rerouteAccuracyGoal    = 20.0f;
+            const float rerouteAccuracyTimeout = 10.0f;
+            float accTimer = 0f;
+            var pose = EarthManager.CameraGeospatialPose;
+
+            while ((pose.HorizontalAccuracy > rerouteAccuracyGoal || pose.HorizontalAccuracy == 0)
+                   && accTimer < rerouteAccuracyTimeout)
+            {
+                accTimer += Time.deltaTime;
+                if (Mathf.FloorToInt(accTimer) != Mathf.FloorToInt(accTimer - Time.deltaTime))
+                {
+                    SetStatusText($"精度を確認中... {pose.HorizontalAccuracy:F1}m (目標: {rerouteAccuracyGoal}m)");
+                    Debug.Log($"[Reroute] 精度待機中: {pose.HorizontalAccuracy:F1}m ({accTimer:F0}s/{rerouteAccuracyTimeout}s)");
+                }
+                yield return null;
+                pose = EarthManager.CameraGeospatialPose;
+            }
+
+            Debug.Log($"[Reroute] 精度確認完了: {pose.HorizontalAccuracy:F1}m (目標: {rerouteAccuracyGoal}m)");
+        }
+
+        // ルート再取得
+        StartMovementButton.interactable = false;
         yield return StartCoroutine(GetRouteAndLog(_currentDestination));
 
-        Debug.Log("[Reroute] GetRouteAndLog完了。アンカー解決を待機します...");
-        SetStatusText("新しいルートのアンカーを配置中...");
+        Debug.Log("[Reroute] GetRouteAndLog完了。アンカー配置を確認...");
 
-        // StartMovementButton.interactable が true になるまで待機（DrawRouteコールバックで設定される）
-        float waitTimeout = 30f;
+        // DrawRoute は順次処理なので、GetRouteAndLog から戻った時点で
+        // アンカー配置は完了しているはず。念のため確認。
+        float waitTimeout = 15f;
         float waited = 0f;
         while (!StartMovementButton.interactable && waited < waitTimeout)
         {
@@ -856,15 +901,14 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         if (!StartMovementButton.interactable)
         {
-            Debug.LogError($"[Reroute] タイムアウト: {waitTimeout}s 経過してもアンカーが準備できませんでした。アンカー数: {_routeAnchors.Count}");
+            Debug.LogError($"[Reroute] タイムアウト: アンカー数={_routeAnchors.Count}");
             SetStatusText("リルート失敗: アンカー配置タイムアウト");
             _isRerouting = false;
             yield break;
         }
 
-        Debug.Log($"[Reroute] アンカー解決完了 ({_routeAnchors.Count}個)。移動を自動再開します。");
+        Debug.Log($"[Reroute] アンカー解決完了 ({_routeAnchors.Count}個)。移動を自動再開。");
 
-        // 自動で移動を再開する
         _isRerouting = false;
         SetStatusText("新しいルートで移動を再開します。");
         OnStartMovementClick();
