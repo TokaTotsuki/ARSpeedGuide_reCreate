@@ -1179,18 +1179,35 @@ public class ARNavigationManager_snap : MonoBehaviour
         emission.enabled = false;
 
         // --- Renderer: Billboard（常にカメラを向く） ---
-        _dotMaterial = new Material(Shader.Find("Particles/Standard Unlit"));
-        _dotMaterial.SetFloat("_Mode", 2); // Fade モード
-        _dotMaterial.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-        _dotMaterial.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-        _dotMaterial.SetInt("_ZWrite", 0);
-        _dotMaterial.color = Color.white;
+        // URP プロジェクトでは "Particles/Standard Unlit" が存在しないため
+        // URP 用シェーダーを優先的に使用し、見つからなければフォールバックする
+        Shader dotShader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+        if (dotShader == null) dotShader = Shader.Find("Particles/Standard Unlit");
+        if (dotShader == null) dotShader = Shader.Find("Unlit/Color");
+        if (dotShader == null)
+        {
+            Debug.LogError("[RouteDots] パーティクル用シェーダーが見つかりません！");
+            return;
+        }
+
+        _dotMaterial = new Material(dotShader);
+        _dotMaterial.color = DotColor;
+        // URP Particles/Unlit は Surface Type = Transparent が必要
+        if (dotShader.name.Contains("Universal"))
+        {
+            _dotMaterial.SetFloat("_Surface", 1); // Transparent
+            _dotMaterial.SetFloat("_Blend", 0);   // Alpha
+            _dotMaterial.renderQueue = 3000;
+        }
+
         _routeParticleRenderer.material     = _dotMaterial;
         _routeParticleRenderer.renderMode   = ParticleSystemRenderMode.Billboard;
         _routeParticleRenderer.alignment    = ParticleSystemRenderSpace.View;
 
+        // 起動時にパーティクルが表示されないよう確実に停止・クリア
         _routeParticleSystem.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
-        Debug.Log("[RouteDots] ParticleSystem initialized.");
+        _routeParticleSystem.Clear(true);
+        Debug.Log($"[RouteDots] ParticleSystem initialized. Shader: {dotShader.name}");
     }
 
     /// <summary>
