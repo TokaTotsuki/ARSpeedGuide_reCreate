@@ -1160,6 +1160,11 @@ public class ARNavigationManager_snap : MonoBehaviour
         var go = new GameObject("RouteDotParticles");
         go.transform.SetParent(transform, false);
 
+        // ★ ParticleSystem追加前にGameObjectを無効化
+        //   AddComponent<ParticleSystem>() はデフォルト設定で即再生を開始するため、
+        //   設定完了前に描画されるのを防ぐ
+        go.SetActive(false);
+
         _routeParticleSystem   = go.AddComponent<ParticleSystem>();
         _routeParticleRenderer = go.GetComponent<ParticleSystemRenderer>();
 
@@ -1168,7 +1173,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         main.loop            = false;
         main.playOnAwake     = false;
         main.simulationSpace = ParticleSystemSimulationSpace.World;
-        main.startLifetime   = Mathf.Infinity; // パーティクルは手動管理
+        main.startLifetime   = Mathf.Infinity;
         main.startSpeed      = 0f;
         main.startSize       = DotSize;
         main.startColor      = DotColor;
@@ -1178,21 +1183,23 @@ public class ARNavigationManager_snap : MonoBehaviour
         var emission = _routeParticleSystem.emission;
         emission.enabled = false;
 
+        // --- シェイプ: 無効化（位置は Emit で指定） ---
+        var shape = _routeParticleSystem.shape;
+        shape.enabled = false;
+
         // --- Renderer: Billboard（常にカメラを向く） ---
-        // URP プロジェクトでは "Particles/Standard Unlit" が存在しないため
-        // URP 用シェーダーを優先的に使用し、見つからなければフォールバックする
         Shader dotShader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
         if (dotShader == null) dotShader = Shader.Find("Particles/Standard Unlit");
         if (dotShader == null) dotShader = Shader.Find("Unlit/Color");
         if (dotShader == null)
         {
             Debug.LogError("[RouteDots] パーティクル用シェーダーが見つかりません！");
+            go.SetActive(true);
             return;
         }
 
         _dotMaterial = new Material(dotShader);
         _dotMaterial.color = DotColor;
-        // URP Particles/Unlit は Surface Type = Transparent が必要
         if (dotShader.name.Contains("Universal"))
         {
             _dotMaterial.SetFloat("_Surface", 1); // Transparent
@@ -1204,9 +1211,11 @@ public class ARNavigationManager_snap : MonoBehaviour
         _routeParticleRenderer.renderMode   = ParticleSystemRenderMode.Billboard;
         _routeParticleRenderer.alignment    = ParticleSystemRenderSpace.View;
 
-        // 起動時にパーティクルが表示されないよう確実に停止・クリア
+        // 停止・クリアしてからGameObjectを有効化
         _routeParticleSystem.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
         _routeParticleSystem.Clear(true);
+
+        go.SetActive(true); // ★ 設定完了後に有効化
         Debug.Log($"[RouteDots] ParticleSystem initialized. Shader: {dotShader.name}");
     }
 
