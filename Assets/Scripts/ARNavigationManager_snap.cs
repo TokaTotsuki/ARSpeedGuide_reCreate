@@ -64,11 +64,18 @@ public class ARNavigationManager_snap : MonoBehaviour
     private ARGeospatialAnchor _currentLocationAnchor; // 現在地を示すアンカーを保持する変数
     private GameObject _currentLocationCharacter; // 現在地に配置された初期キャラクターオブジェクト
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
-    private LineRenderer _lineRenderer; // LineRendererコンポーネント
-    private Material _lineMaterial; // LineRenderer用のマテリアル
-    [Header("Line Settings")]
-    [Tooltip("ドットの間隔: 値が大きいほど密になる（目安: 2=0.5mおき、1=1mおき）")]
-    public float LineTextureScale = 2.0f; // ドット間隔スケール（Tileモード: 1m当たりの繰り返し数）
+
+    [Header("Route Dot Settings")]
+    [Tooltip("ドット間の距離（メートル）")]
+    public float DotSpacing = 1.0f;
+    [Tooltip("各ドットの直径（メートル）")]
+    public float DotSize = 0.25f;
+    [Tooltip("ドットの色")]
+    public Color DotColor = new Color(0.4f, 0.7f, 1f, 0.85f); // 明るい水色
+
+    private ParticleSystem _routeParticleSystem;
+    private ParticleSystemRenderer _routeParticleRenderer;
+    private Material _dotMaterial;
 
     // 移動システム関連
     private List<Vector3> _routePoints = new List<Vector3>(); // ルートのワールド座標ポイント
@@ -130,38 +137,8 @@ public class ARNavigationManager_snap : MonoBehaviour
         // 経路外れリルートのコルーチンを開始
         StartCoroutine(CheckOffRoute());
 
-        // LineRendererの初期化
-        if (LineObject != null)
-        {
-            _lineRenderer = LineObject.GetComponent<LineRenderer>();
-            if (_lineRenderer == null)
-            {
-                Debug.LogError("LineObjectにLineRendererコンポーネントがありません。");
-            }
-            else
-            {
-                // LineRenderer用のマテリアルを作成（ドット点線用）
-                _lineMaterial = new Material(Shader.Find("Unlit/Transparent"));
-
-                // ドットテクスチャを生成
-                Texture2D dotTexture = CreateDotTexture(64, 64);
-                _lineMaterial.mainTexture = dotTexture;
-                _lineMaterial.mainTextureScale = new Vector2(LineTextureScale, 1f);
-                _lineMaterial.color = Color.white;
-
-                _lineRenderer.material = _lineMaterial;
-                // Tile: 世界座標(m)に対して一定間隔でドットを配置する。
-                // 円ドットは回転対称なのでTileにしても「クルクル」は起きない。
-                // RepeatPerSegmentはアンカー間隔に依存して引き延ばされるため使わない。
-                _lineRenderer.textureMode = LineTextureMode.Tile;
-                _lineRenderer.positionCount = 0;
-                Debug.Log("[LineRenderer] Material initialized with dot pattern.");
-            }
-        }
-        else
-        {
-            Debug.LogError("LineObjectが設定されていません。");
-        }
+        // ParticleSystem によるルートドット表示の初期化
+        InitRouteParticleSystem();
 
 
         // AR Occlusion Managerの診断
@@ -207,7 +184,7 @@ public class ARNavigationManager_snap : MonoBehaviour
     private void Update()
     {
         // ルートアンカーがあれば、毎フレームLineRendererを更新
-        UpdateLineRenderer();
+        UpdateRouteParticles();
         
         // 移動システムの更新
         if (_isMoving && _movingPrefab != null && _routePoints.Count > 1)
@@ -851,7 +828,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             }
             _routeAnchors.Clear();
             _routePoints.Clear();
-            if (_lineRenderer != null) _lineRenderer.positionCount = 0;
+            if (_routeParticleSystem != null) _routeParticleSystem.Clear();
 
             Debug.Log("[Reroute] 旧アンカー破棄完了。ネイティブリソース解放を待機...");
             yield return new WaitForSeconds(1.0f); // 1秒待機でリソース解放を促す
@@ -981,8 +958,8 @@ public class ARNavigationManager_snap : MonoBehaviour
         _routePoints.Clear();
 
         // LineRendererをリセット
-        if (_lineRenderer != null)
-            _lineRenderer.positionCount = 0;
+        if (_routeParticleSystem != null)
+            _routeParticleSystem.Clear();
 
         int total = routePath.Count;
         Debug.Log($"[DrawRoute] 順次アンカー解決を開始。合計 {total} 点");
@@ -1170,87 +1147,133 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// B案: trackingState が Tracking のアンカーのみ位置を更新する。
     /// Lost/Limited のアンカーは前回位置をそのまま保持する。
     /// </summary>
-    private void UpdateLineRenderer()
+    // ========================================
+    // ParticleSystem ルートドット描画
+    // ========================================
+
+    /// <summary>
+    /// ParticleSystem をスクリプトから生成・初期化する。
+    /// LineObject の有無に関わらず、独立した GameObject を作る。
+    /// </summary>
+    private void InitRouteParticleSystem()
     {
-        if (_lineRenderer == null || _routeAnchors == null || _routeAnchors.Count < 2) return;
+        var go = new GameObject("RouteDotParticles");
+        go.transform.SetParent(transform, false);
 
-        if (_lineRenderer.positionCount != _routeAnchors.Count)
-            _lineRenderer.positionCount = _routeAnchors.Count;
+        _routeParticleSystem   = go.AddComponent<ParticleSystem>();
+        _routeParticleRenderer = go.GetComponent<ParticleSystemRenderer>();
 
+        // --- メインモジュール ---
+        var main = _routeParticleSystem.main;
+        main.loop            = false;
+        main.playOnAwake     = false;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.startLifetime   = Mathf.Infinity; // パーティクルは手動管理
+        main.startSpeed      = 0f;
+        main.startSize       = DotSize;
+        main.startColor      = DotColor;
+        main.maxParticles    = 2000;
+
+        // --- エミッション: 手動でしか発生させない ---
+        var emission = _routeParticleSystem.emission;
+        emission.enabled = false;
+
+        // --- Renderer: Billboard（常にカメラを向く） ---
+        _dotMaterial = new Material(Shader.Find("Particles/Standard Unlit"));
+        _dotMaterial.SetFloat("_Mode", 2); // Fade モード
+        _dotMaterial.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        _dotMaterial.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        _dotMaterial.SetInt("_ZWrite", 0);
+        _dotMaterial.color = Color.white;
+        _routeParticleRenderer.material     = _dotMaterial;
+        _routeParticleRenderer.renderMode   = ParticleSystemRenderMode.Billboard;
+        _routeParticleRenderer.alignment    = ParticleSystemRenderSpace.View;
+
+        _routeParticleSystem.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+        Debug.Log("[RouteDots] ParticleSystem initialized.");
+    }
+
+    /// <summary>
+    /// 毎フレーム呼び出し: Tracking 状態のアンカーの座標を使って
+    /// 経路を補間し、等間隔にパーティクルを配置し直す。
+    /// </summary>
+    private void UpdateRouteParticles()
+    {
+        if (_routeParticleSystem == null || _routeAnchors == null || _routeAnchors.Count < 2) return;
+
+        // 1) Tracking 状態のアンカーから最新ワールド座標を取得
+        var pts = new List<Vector3>();
+        // 前回位置キャッシュ（Tracking 外れ時に使用）
         for (int i = 0; i < _routeAnchors.Count; i++)
         {
-            // B案: Tracking 状態のアンカーのみ位置を更新。
-            // Lost/Limited の場合は前回の頂点位置をそのまま保持する。
             if (_routeAnchors[i].trackingState == TrackingState.Tracking)
-                _lineRenderer.SetPosition(i, _routeAnchors[i].transform.position);
+            {
+                pts.Add(_routeAnchors[i].transform.position);
+            }
+            else if (i < _routePoints.Count)
+            {
+                pts.Add(_routePoints[i]); // 前回値を保持
+            }
+        }
+        if (pts.Count < 2) return;
+
+        // 2) 等間隔の位置リストを生成
+        var dotPositions = new List<Vector3>();
+        float spacing = Mathf.Max(DotSpacing, 0.1f);
+        float carry = 0f; // 前セグメントからの余り距離
+
+        for (int i = 0; i < pts.Count - 1; i++)
+        {
+            Vector3 a = pts[i];
+            Vector3 b = pts[i + 1];
+            float segLen = Vector3.Distance(a, b);
+            if (segLen < 0.001f) continue;
+
+            Vector3 dir = (b - a) / segLen;
+            float pos = carry; // このセグメント上の開始位置
+
+            while (pos <= segLen)
+            {
+                dotPositions.Add(a + dir * pos);
+                pos += spacing;
+            }
+            carry = pos - segLen; // 次セグメントへの繰り越し
+        }
+        // 終点を必ず含める
+        if (dotPositions.Count == 0 || Vector3.Distance(dotPositions[dotPositions.Count - 1], pts[pts.Count - 1]) > spacing * 0.5f)
+            dotPositions.Add(pts[pts.Count - 1]);
+
+        // 3) ParticleSystem にセット
+        _routeParticleSystem.Clear();
+        var emitParams = new ParticleSystem.EmitParams();
+        emitParams.startSize     = DotSize;
+        emitParams.startColor    = DotColor;
+        emitParams.startLifetime = 999999f;
+        emitParams.velocity      = Vector3.zero;
+
+        foreach (var p in dotPositions)
+        {
+            emitParams.position = p;
+            _routeParticleSystem.Emit(emitParams, 1);
         }
     }
 
     /// <summary>
-    /// 全アンカー配置完了後に一度だけLineRendererを更新します。
+    /// DrawRoute 完了時に一度だけ呼ばれる。ParticleSystem 版。
     /// </summary>
     private void UpdateLineRendererOnce()
     {
-        if (_lineRenderer != null && _routeAnchors != null && _routeAnchors.Count > 0)
+        if (_routeAnchors != null && _routeAnchors.Count > 0)
         {
-            _lineRenderer.positionCount = _routeAnchors.Count;
-            for (int i = 0; i < _routeAnchors.Count; i++)
-            {
-                _lineRenderer.SetPosition(i, _routeAnchors[i].transform.position);
-            }
-            
-            // デバッグ: LineRendererの詳細情報
-            Debug.Log($"[LineRenderer] Updated with {_routeAnchors.Count} positions.");
-            Debug.Log($"[Debug] LineRenderer - Width: {_lineRenderer.startWidth}, Material: {_lineRenderer.material?.name}, Enabled: {_lineRenderer.enabled}");
-            Debug.Log($"[Debug] LineRenderer - GameObject active: {_lineRenderer.gameObject.activeSelf}, Layer: {_lineRenderer.gameObject.layer}");
-            
-            // 最初と最後のポイントの座標をログ
-            if (_routeAnchors.Count > 1)
-            {
-                Debug.Log($"[Debug] Line start: {_routeAnchors[0].transform.position}, end: {_routeAnchors[_routeAnchors.Count - 1].transform.position}");
-            }
+            UpdateRouteParticles();
+            Debug.Log($"[RouteDots] Updated with {_routeAnchors.Count} anchors.");
         }
         else
         {
-            if (_lineRenderer == null) Debug.LogError("[LineRenderer] LineRenderer component is null!");
-            if (_routeAnchors == null || _routeAnchors.Count == 0) Debug.LogError("[LineRenderer] No route anchors to draw!");
+            Debug.LogError("[RouteDots] No route anchors to draw!");
         }
     }
 
-    /// <summary>
-    /// 矢羽根柄の点線テクスチャを生成
-    /// </summary>
-    /// <summary>
-    /// スムーズな円ドットテクスチャを生成する。
-    /// 中心からの距離に応じたガウスフォールオフでエッジを漪らかにする。
-    /// </summary>
-    private Texture2D CreateDotTexture(int width, int height)
-    {
-        Texture2D tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
-        tex.wrapMode   = TextureWrapMode.Repeat;
-        tex.filterMode = FilterMode.Bilinear;
-
-        float cx = width  * 0.5f;
-        float cy = height * 0.5f;
-        // テクスチャ幅の 42% を半径にする（左右に進行方向の空白を残す）
-        float radius    = height * 0.42f;
-        float feather   = height * 0.08f; // エッジのサラフ営域
-
-        for (int y = 0; y < height; y++)
-        {
-            for (int x = 0; x < width; x++)
-            {
-                float dist = Mathf.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
-                // 半径内でアルファが1、フェザー領域でスムーズに減衰
-                float alpha = 1f - Mathf.Clamp01((dist - (radius - feather)) / feather);
-                // ドット色: 青白色が視認性高い
-                Color c = new Color(1f, 1f, 1f, alpha);
-                tex.SetPixel(x, y, c);
-            }
-        }
-        tex.Apply();
-        return tex;
-    }
 
     // ========================================
     // 移動システム関連メソッド
