@@ -140,6 +140,13 @@ public class ARNavigationManager_snap : MonoBehaviour
         // ParticleSystem によるルートドット表示の初期化
         InitRouteParticleSystem();
 
+        // LineObject がシーンに残っている場合は非表示にする（不使用）
+        if (LineObject != null)
+        {
+            LineObject.SetActive(false);
+            Debug.Log("[Start] LineObject を非表示にしました（ParticleSystem に移行済み）");
+        }
+
 
         // AR Occlusion Managerの診断
         CheckOcclusionManager();
@@ -1161,7 +1168,11 @@ public class ARNavigationManager_snap : MonoBehaviour
         go.transform.SetParent(transform, false);
 
         _routeParticleSystem   = go.AddComponent<ParticleSystem>();
+
+        // ★ AddComponent直後にRendererを無効化してデフォルト描画を防ぐ
+        //   GameObjectは有効のままにしてParticleSystemの内部初期化を正常に行わせる
         _routeParticleRenderer = go.GetComponent<ParticleSystemRenderer>();
+        _routeParticleRenderer.enabled = false;
 
         // --- メインモジュール ---
         var main = _routeParticleSystem.main;
@@ -1262,6 +1273,11 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         // 3) ParticleSystem にセット
         _routeParticleSystem.Clear();
+
+        // ルートが確定したタイミングで初めて Renderer を有効化
+        if (!_routeParticleRenderer.enabled)
+            _routeParticleRenderer.enabled = true;
+
         var emitParams = new ParticleSystem.EmitParams();
         emitParams.startSize     = DotSize;
         emitParams.startColor    = DotColor;
