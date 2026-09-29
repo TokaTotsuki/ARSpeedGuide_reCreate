@@ -24,6 +24,7 @@ public class ARNavigationManager_snap : MonoBehaviour
     public TMP_InputField DestinationInputField;
     public Button NavigateButton;
     public Button StartMovementButton;
+    public Button SaveLogButton; // ログ手動保存ボタン
     public TMP_Dropdown SpeedDropdown;
     public TMP_InputField DurationInputField; // 所要時間（読み取り専用・非表示）
     public TMP_Text StatusText;
@@ -45,19 +46,59 @@ public class ARNavigationManager_snap : MonoBehaviour
     [Header("Navigation Settings")]
     public float MaxDistanceFromUser = 10.0f; // ユーザーから離れすぎと判断する距離（メートル）
     public float ResumeDistanceFromUser = 6.0f; // 一時停止後に移動を再開する距離（メートル）
-    public float MinDistanceFromUser = 3.0f; // ユーザーに追い越されそうと判断する距離（メートル）
-    public float SpeedBoostMultiplier = 2.0f; // 追い越され防止時の速度倍率
     public float BaseWalkAnimationSpeed = 1.2f; // アニメーション速度の基準となる移動速度（m/s）
+    [Tooltip("アンカー座標のスムージング係数（大きいほど機敏、小さいほど滑らか）")]
+    public float AnchorSmoothFactor = 3.0f;
+    [Tooltip("キャラクター移動の SmoothDamp 到達時間（秒）")]
+    public float CharSmoothTime = 0.12f;
+
+    [Header("Road Crossing Settings")]
+    [Tooltip("車道横断手前でキャラクターが停止する距離（メートル）")]
+    public float LaneCrossingStopDistance = 1.5f;
+    [Tooltip("横断区間同定用マージン（横断工事間の距離がこれ以内なら同一の横断とみなす）（メートル）")]
+    public float CrossingZoneMergeDistance = 5.0f;
+    [Tooltip("横断区間のドットの色")]
+    public Color CrossingDotColor = new Color(1f, 0.5f, 0.1f, 0.9f); // オレンジ
+
+    private bool _crossingStopActive  = false;  // 横断手前停止中
+    private bool _crossingGraceActive = false;  // 横断中（グレース）
+    private float _crossingStopProgress  = 0f; // 停止地点の経路上進行度
+    private float _crossingExitProgress  = 0f; // 最後の lane_center 交差を超えたらグレース解除
+
+    // 後方互換性のため残す（現行ロジックの一部がまだ参照中）
+    private bool  _crosswalkGraceActive        = false;
+    private float _crosswalkGraceTargetProgress = 0f;
+
+    // パフォーマンス: GetLiveRoutePoints の毎フレームキャッシュ
+    private List<Vector3> _cachedLiveRoutePoints = new List<Vector3>();
+    private int _cachedLiveRoutePointsFrame = -1;
+
+    // パフォーマンス: GetDistanceToNearestRoadCrossing の時間間隔キャッシュ
+    private float _cachedCrossingDist = float.MaxValue;
+    private float _nextCrossingCheckTime = 0f;
+    private const float CrossingCheckInterval = 0.25f;
+
+    // パフォーマンス: 横断ゾーンをルート確定時に1回プレ計算してキャッシュ
+    private List<(float start, float end)> _precomputedCrossingZones = new List<(float, float)>();
+    private bool _crossingZonesDirty = true; // ルート変更時にtrueにする
 
     [Header("Overtake Settings")]
+    [Tooltip("キープしたいキャラとユーザーの目標間隔（経路上距離 m）")]
+    public float TargetLeadDistance = 5.0f;
+    [Tooltip("キャラとユーザーの間隔がこれを下回ったら加速開始（経路上距離 m）")]
+    public float MinLeadDistance = 3.0f;
+    [Tooltip("接近（間隔縮小）時の加速ブースト倍率")]
+    public float LeadBoostMultiplier = 2.0f;
     [Tooltip("ユーザーがキャラよりこの距離以上前に出たら「追い越し」と判定（経路上距離 m）")]
-    public float OvertakeDistanceThreshold = 2.0f;
+    public float OvertakeDistanceThreshold = 4.0f;
     [Tooltip("追い越され時のブースト倍率（指定時間内に追いつかなければワープする）")]
     public float OvertakeBoostMultiplier = 3.0f;
     [Tooltip("ブーストしてもこの秒数内に追いつかなければワープする（秒）")]
     public float WarpAfterSeconds = 4.0f;
     [Tooltip("ワープ後のキャラクター位置: 現在速度でこの秒数分先（秒）")]
     public float WarpLeadSeconds = 5.0f;
+
+
 
     // 検索結果を保持する変数
     private NewPlace _foundPlace;
@@ -79,7 +120,10 @@ public class ARNavigationManager_snap : MonoBehaviour
 
     // 移動システム関連
     private List<Vector3> _routePoints = new List<Vector3>(); // ルートのワールド座標ポイント
+    private List<Vector3> _smoothedAnchorPositions = new List<Vector3>(); // アンカー座標の平滑化バッファ (A案+D案)
+    private Vector3 _characterVelocity = Vector3.zero; // SmoothDamp用の速度バッファ (B案)
     private bool _isMoving = false; // 移動中フラグ
+    private string _lastStatusMessage = ""; // 最後に設定したステータスメッセージ（精度再描画用）
     private float _currentRouteProgress = 0f; // ルート進行度 (0.0-1.0)
     private float _moveSpeed = 1.0f; // 移動速度 (m/s)
     private int _routeDistanceMeters = 0; // ルート総距離
@@ -108,6 +152,15 @@ public class ARNavigationManager_snap : MonoBehaviour
     // 追い越し検知関連
     private bool  _isOvertaking = false;        // 追い越しブースト中フラグ
     private float _overtakeStartTime = 0f;      // 追い越し開始時刻
+    private bool  _isLeadBoosting = false;      // 前方距離キープブースト中フラグ
+
+    // ─── フィッティング品質監視 ────────────────────────────────────
+    private float _bestHorizontalAccuracy = float.MaxValue; // ナビ開始後の最良精度
+    private float _navStartTime = -1f;                       // ナビ（移動）開始時刻
+    private System.IO.StreamWriter _fitLogWriter;            // 走行ログCSVライター
+    private float _nextFitLogTime = 0f;                      // 次のログ書き込み時刻
+    private const float FitLogInterval = 2f;                 // ログ書き込み間隔（秒）
+
 
 
     private void Start()
@@ -115,6 +168,13 @@ public class ARNavigationManager_snap : MonoBehaviour
         // ボタンにクリックイベントを登録
         NavigateButton.onClick.AddListener(OnNavigateButtonClick);
         StartMovementButton.onClick.AddListener(OnStartMovementClick);
+
+        // ログ手動保存ボタン（移動中のみ表示）
+        if (SaveLogButton != null)
+        {
+            SaveLogButton.onClick.AddListener(OnSaveLogButtonClick);
+            SaveLogButton.gameObject.SetActive(false); // 初期非表示
+        }
 
 
         // 初期UI状態設定
@@ -151,7 +211,12 @@ public class ARNavigationManager_snap : MonoBehaviour
         // AR Occlusion Managerの診断
         CheckOcclusionManager();
     }
-    
+
+    private void OnDestroy()
+    {
+        CloseFitLog(); // アプリ終了時もログを確実にクローズ
+    }
+
     /// <summary>
     /// AR Occlusion Managerの設定を確認
     /// </summary>
@@ -190,6 +255,9 @@ public class ARNavigationManager_snap : MonoBehaviour
 
     private void Update()
     {
+        // アンカー座標の平滑化とトラッキングチェックを毎フレーム実行 (A案 + D案)
+        UpdateSmoothedAnchorPositions();
+
         // ルートアンカーがあれば、毎フレームLineRendererを更新
         UpdateRouteParticles();
         
@@ -197,6 +265,20 @@ public class ARNavigationManager_snap : MonoBehaviour
         if (_isMoving && _movingPrefab != null && _routePoints.Count > 1)
         {
             UpdateMovement();
+        }
+
+        // 水平精度を30フレームごとにステータステキストへ反映
+        if (Time.frameCount % 30 == 0)
+        {
+            RefreshStatusTextWithAccuracy();
+            CheckAccuracyDegradation();  // 精度劣化アラート
+        }
+
+        // 走行ログのCSV書き込み（移動中のみ）
+        if (_isMoving && Time.time >= _nextFitLogTime)
+        {
+            _nextFitLogTime = Time.time + FitLogInterval;
+            WriteFitLogEntry();
         }
         
         // デバッグ: 現在地アンカーの位置を定期的にログ出力（5秒ごと）
@@ -236,6 +318,60 @@ public class ARNavigationManager_snap : MonoBehaviour
             bool inView = angle < 60f; // カメラ視野角内かチェック（仮定: 60度）
             Debug.Log($"[Debug] First route anchor: Distance={relativePos.magnitude:F1}m, Angle={angle:F1}°, InView={inView}, Position={firstAnchor.transform.position}");
         }
+    }
+
+    /// <summary>
+    /// A案 + D案: アンカー座標のスムージングとトラッキングチェック
+    /// 毎フレーム更新し、Tracking中のアンカーのみLerpで平滑化しながら追従、
+    /// ロスト時等は前回の安定した平滑化座標をそのまま維持する。
+    /// </summary>
+    private void UpdateSmoothedAnchorPositions()
+    {
+        if (_routeAnchors == null) return;
+
+        while (_smoothedAnchorPositions.Count < _routeAnchors.Count)
+        {
+            int idx = _smoothedAnchorPositions.Count;
+            _smoothedAnchorPositions.Add(_routeAnchors[idx].transform.position);
+        }
+        while (_smoothedAnchorPositions.Count > _routeAnchors.Count)
+        {
+            _smoothedAnchorPositions.RemoveAt(_smoothedAnchorPositions.Count - 1);
+        }
+
+        float factor = Mathf.Max(0.1f, AnchorSmoothFactor);
+        for (int i = 0; i < _routeAnchors.Count; i++)
+        {
+            if (_routeAnchors[i] != null && _routeAnchors[i].trackingState == TrackingState.Tracking)
+            {
+                _smoothedAnchorPositions[i] = Vector3.Lerp(_smoothedAnchorPositions[i], _routeAnchors[i].transform.position, factor * Time.deltaTime);
+            }
+        }
+    }
+
+    /// <summary>
+    /// スムージング適用済みのライブ経路上ポイントリストを取得する
+    /// </summary>
+    private List<Vector3> GetLiveRoutePoints()
+    {
+        if (_routeAnchors == null) return new List<Vector3>();
+        var pts = new List<Vector3>(_routeAnchors.Count);
+        for (int i = 0; i < _routeAnchors.Count; i++)
+        {
+            if (i < _smoothedAnchorPositions.Count)
+            {
+                pts.Add(_smoothedAnchorPositions[i]);
+            }
+            else if (_routeAnchors[i] != null && _routeAnchors[i].trackingState == TrackingState.Tracking)
+            {
+                pts.Add(_routeAnchors[i].transform.position);
+            }
+            else if (i < _routePoints.Count)
+            {
+                pts.Add(_routePoints[i]);
+            }
+        }
+        return pts;
     }
 
     /// <summary>
@@ -569,6 +705,13 @@ public class ARNavigationManager_snap : MonoBehaviour
             // リルート判定用にスナップ後経路を緯度経度で保存
             _currentRouteLatLngs = new List<LatLng>(decodedPath);
 
+            // 横断ゾーンと横断フラグをリセット（新ルート確定時）
+            _crossingZonesDirty  = true;
+            _crossingStopActive  = false;
+            _crossingGraceActive = false;
+            _cachedCrossingDist  = float.MaxValue;
+            _nextCrossingCheckTime = 0f;
+
             SetStatusText($"{decodedPath.Count}個のポイントからなるルートをAR空間に描画します。");
             yield return StartCoroutine(DrawRoute(decodedPath));
 
@@ -586,10 +729,293 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// </summary>
     private void SetStatusText(string message)
     {
+        _lastStatusMessage = message;
         Debug.Log(message);
         if (StatusText != null)
         {
-            StatusText.text = message;
+            StatusText.text = BuildStatusWithAccuracy(message);
+        }
+    }
+
+    /// <summary>
+    /// ステータステキストに現在の水平精度を常時サフィックス表示する文字列を生成する。
+    /// </summary>
+    private string BuildStatusWithAccuracy(string message)
+    {
+        if (EarthManager == null) return message;
+        return $"{message}\n{GetFittingQualityLine()}";
+    }
+
+    /// <summary>
+    /// 現在の高さ関連データを取得するヘルパーメソッド
+    /// </summary>
+    private (float camY, float nearestAnchorY, float diffY, float rangeY) GetHeightDiagnostics()
+    {
+        float camY = Camera.main != null ? Camera.main.transform.position.y : 0f;
+        float nearestAnchorY = 0f;
+        float rangeY = 0f;
+        
+        int total = _smoothedAnchorPositions?.Count ?? 0;
+        if (total > 0)
+        {
+            // 進行度から現在位置周辺のアンカーを取得
+            int currentIdx = Mathf.Clamp(Mathf.FloorToInt(_currentRouteProgress * total), 0, total - 1);
+            nearestAnchorY = _smoothedAnchorPositions[currentIdx].y;
+            
+            // 前方5アンカーの高さの変動幅を計算
+            float minY = nearestAnchorY;
+            float maxY = nearestAnchorY;
+            int checkCount = Mathf.Min(5, total - currentIdx);
+            for (int i = 0; i < checkCount; i++)
+            {
+                float y = _smoothedAnchorPositions[currentIdx + i].y;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+            rangeY = maxY - minY;
+        }
+
+        return (camY, nearestAnchorY, camY - nearestAnchorY, rangeY);
+    }
+
+    /// <summary>
+    /// VPSフィッティング品質の1行サマリー文字列を生成する。
+    /// 🟢 良好 / 🟡 普通 / 🔴 不良 をバッジとして先頭に表示し、
+    /// 水平精度・方位精度・アンカーロスト率を並べる。
+    /// </summary>
+    private string GetFittingQualityLine()
+    {
+        if (EarthManager == null) return "📡 EarthManager なし";
+
+        if (EarthManager.EarthTrackingState != TrackingState.Tracking)
+            return $"🔴 VPS: ロスト ({EarthManager.EarthTrackingState})";
+
+        var pose     = EarthManager.CameraGeospatialPose;
+        float hAcc   = (float)pose.HorizontalAccuracy;
+        float yAcc   = (float)pose.OrientationYawAccuracy;
+
+        // アンカーロスト率を計算
+        int total    = _routeAnchors?.Count ?? 0;
+        int lost     = 0;
+        if (_routeAnchors != null)
+            foreach (var a in _routeAnchors)
+                if (a == null || a.trackingState != TrackingState.Tracking) lost++;
+        float lostRate = total > 0 ? (float)lost / total : 0f;
+
+        // 品質バッジの決定
+        string badge;
+        if      (hAcc <= 5f  && yAcc <= 5f  && lostRate < 0.10f) badge = "🟢";
+        else if (hAcc <= 10f && yAcc <= 15f && lostRate < 0.30f) badge = "🟡";
+        else                                                       badge = "🔴";
+
+        string lostStr = total > 0 ? $" ロスト:{lost}/{total}" : "";
+        string vpsStr = $"{badge} VPS: 水平{hAcc:F1}m 方位{yAcc:F0}°{lostStr}";
+
+        var hDiag = GetHeightDiagnostics();
+        string heightStr = $"\n📐 高さ: カメラ{hDiag.camY:F1}m アンカー{hDiag.nearestAnchorY:F1}m 差{hDiag.diffY:F1}m";
+
+        return vpsStr + heightStr;
+    }
+
+    /// <summary>
+    /// Update()から呼ばれ、精度値のみをリフレッシュしてStatusTextを再描画する。
+    /// </summary>
+    private void RefreshStatusTextWithAccuracy()
+    {
+        if (StatusText == null || EarthManager == null) return;
+        StatusText.text = BuildStatusWithAccuracy(_lastStatusMessage);
+    }
+
+    private float _lastHeightDiff = float.MaxValue;
+
+    /// <summary>
+    /// 走行中に精度がナビ開始時より大幅に劣化していたらWarningログを出す。
+    /// </summary>
+    private void CheckAccuracyDegradation()
+    {
+        if (!_isMoving || EarthManager == null) return;
+        if (EarthManager.EarthTrackingState != TrackingState.Tracking) return;
+
+        float hAcc = (float)EarthManager.CameraGeospatialPose.HorizontalAccuracy;
+
+        // 最良精度を更新
+        if (hAcc < _bestHorizontalAccuracy)
+            _bestHorizontalAccuracy = hAcc;
+
+        // 最良値から5m以上悪化していたらWarning
+        if (_bestHorizontalAccuracy < float.MaxValue && hAcc > _bestHorizontalAccuracy + 5f)
+        {
+            Debug.LogWarning(
+                $"[Fitting] ⚠️ VPS精度が劣化しています: 最良 {_bestHorizontalAccuracy:F1}m → 現在 {hAcc:F1}m " +
+                $"(+{hAcc - _bestHorizontalAccuracy:F1}m)  進行度: {_currentRouteProgress * 100f:F0}%"
+            );
+        }
+
+        // 精度が20m超になったら強めに警告
+        if (hAcc > 20f)
+        {
+            Debug.LogWarning(
+                $"[Fitting] 🔴 VPS水平精度が20mを超えました ({hAcc:F1}m)。AR表示にズレが生じる可能性があります。"
+            );
+        }
+
+        // 高さ変動の警告
+        var hDiag = GetHeightDiagnostics();
+        if (_lastHeightDiff != float.MaxValue)
+        {
+            float diffChange = Mathf.Abs(hDiag.diffY - _lastHeightDiff);
+            if (diffChange > 0.5f)
+            {
+                Debug.LogWarning($"[Fitting] ⚠️ 高低差が急激に変動しました: 以前 {_lastHeightDiff:F1}m → 現在 {hDiag.diffY:F1}m (変動 {diffChange:F1}m)");
+            }
+        }
+        _lastHeightDiff = hDiag.diffY;
+    }
+
+    /// <summary>
+    /// 移動開始時にCSVログファイルをオープンする。
+    /// 内部ストレージ(persistentDataPath)に書き込み、CloseFitLog時にMediaStoreでDownloadsへコピーする。
+    /// </summary>
+    private string _fitLogTempPath; // 一時ファイルパス（内部ストレージ）
+
+    private void OpenFitLog()
+    {
+        try
+        {
+            // 常にアプリ内部ストレージに書き込む（権限不要）
+            string dir  = UnityEngine.Application.persistentDataPath;
+            string name = $"fit_log_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv";
+            _fitLogTempPath = System.IO.Path.Combine(dir, name);
+            _fitLogWriter = new System.IO.StreamWriter(_fitLogTempPath, false, System.Text.Encoding.UTF8);
+            _fitLogWriter.WriteLine("time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range");
+            Debug.Log($"[Fitting] 走行ログ開始: {_fitLogTempPath}");
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning($"[Fitting] ログファイルを開けませんでした: {e.Message}");
+            _fitLogWriter = null;
+        }
+    }
+
+    /// <summary>
+    /// 移動終了時にCSVをクローズし、Android 10+ ではMediaStore.Downloadsにコピーして
+    /// 端末のDownloadsフォルダ（ファイルマネージャーで確認可能）に保存する。
+    /// </summary>
+    private void CloseFitLog()
+    {
+        if (_fitLogWriter == null) return;
+        try { _fitLogWriter.Close(); } catch { }
+        _fitLogWriter = null;
+        Debug.Log("[Fitting] 走行ログ終了");
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+        if (!string.IsNullOrEmpty(_fitLogTempPath) && System.IO.File.Exists(_fitLogTempPath))
+        {
+            CopyLogToDownloads(_fitLogTempPath);
+        }
+#endif
+        _fitLogTempPath = null;
+    }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+    /// <summary>
+    /// Android 10+(API 29+)のMediaStore.Downloads APIを使い、
+    /// 内部ストレージのCSVをDownloadsフォルダにコピーする。
+    /// </summary>
+    private void CopyLogToDownloads(string srcPath)
+    {
+        try
+        {
+            string fileName = System.IO.Path.GetFileName(srcPath);
+            byte[] csvBytes = System.IO.File.ReadAllBytes(srcPath);
+
+            var context  = GetAndroidContext();
+            var resolver = context.Call<AndroidJavaObject>("getContentResolver");
+
+            // ContentValues を作成
+            var values = new AndroidJavaObject("android.content.ContentValues");
+            values.Call("put", "title",        fileName);
+            values.Call("put", "display_name", fileName);
+            values.Call("put", "mime_type",    "text/csv");
+            values.Call("put", "is_pending",   1);
+
+            // MediaStore.Downloads.EXTERNAL_CONTENT_URI を取得
+            var mediaStoreDownloads = new AndroidJavaClass("android.provider.MediaStore$Downloads");
+            var downloadsUri = mediaStoreDownloads.GetStatic<AndroidJavaObject>("EXTERNAL_CONTENT_URI");
+
+            var itemUri = resolver.Call<AndroidJavaObject>("insert", downloadsUri, values);
+            if (itemUri == null)
+            {
+                Debug.LogWarning("[Fitting] MediaStore: insert失敗。URIがnullです。");
+                return;
+            }
+
+            // OutputStream に書き込み
+            var stream = resolver.Call<AndroidJavaObject>("openOutputStream", itemUri);
+            if (stream == null)
+            {
+                Debug.LogWarning("[Fitting] MediaStore: openOutputStream失敗。");
+                return;
+            }
+            stream.Call("write", csvBytes);
+            stream.Call("close");
+
+            // is_pending を解除して確定
+            var finalValues = new AndroidJavaObject("android.content.ContentValues");
+            finalValues.Call("put", "is_pending", 0);
+            resolver.Call<int>("update", itemUri, finalValues, null, null);
+
+            Debug.Log($"[Fitting] CSVをDownloadsに保存しました: {fileName}");
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning($"[Fitting] MediaStoreへのコピーに失敗しました: {e.Message}");
+            Debug.LogWarning($"[Fitting] ADB経由で取得: adb pull \"{srcPath}\"");
+        }
+    }
+
+
+    private static AndroidJavaObject GetAndroidContext()
+    {
+        using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+        return player.GetStatic<AndroidJavaObject>("currentActivity");
+    }
+#endif
+
+
+    /// <summary>
+    /// 現在のVPS精度・進行度をCSVに1行書き込む。
+    /// </summary>
+    private void WriteFitLogEntry()
+    {
+        if (_fitLogWriter == null || EarthManager == null) return;
+        if (EarthManager.EarthTrackingState != TrackingState.Tracking) return;
+
+        float elapsed  = _navStartTime >= 0f ? Time.time - _navStartTime : 0f;
+        float progPct  = _currentRouteProgress * 100f;
+        var   pose     = EarthManager.CameraGeospatialPose;
+        float hAcc     = (float)pose.HorizontalAccuracy;
+        float yAcc     = (float)pose.OrientationYawAccuracy;
+
+        int total = _routeAnchors?.Count ?? 0;
+        int lost  = 0;
+        if (_routeAnchors != null)
+            foreach (var a in _routeAnchors)
+                if (a == null || a.trackingState != TrackingState.Tracking) lost++;
+        float lostRate = total > 0 ? (float)lost / total : 0f;
+
+        var hDiag = GetHeightDiagnostics();
+
+        try
+        {
+            _fitLogWriter.WriteLine(
+                $"{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2}"
+            );
+            _fitLogWriter.Flush();
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning($"[Fitting] ログ書き込みエラー: {e.Message}");
         }
     }
 
@@ -963,10 +1389,14 @@ public class ARNavigationManager_snap : MonoBehaviour
             Destroy(anchor.gameObject);
         _routeAnchors.Clear();
         _routePoints.Clear();
+        _smoothedAnchorPositions.Clear();
+        _characterVelocity = Vector3.zero;
 
         // LineRendererをリセット
         if (_routeParticleSystem != null)
             _routeParticleSystem.Clear();
+        _crosswalkGraceActive = false;
+        _crosswalkGraceTargetProgress = 0f;
 
         int total = routePath.Count;
         Debug.Log($"[DrawRoute] 順次アンカー解決を開始。合計 {total} 点");
@@ -1094,6 +1524,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             }
             
             _routeAnchors.Add(result.Anchor);
+            _smoothedAnchorPositions.Add(result.Anchor.transform.position);
         }
         else
         {
@@ -1142,6 +1573,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             }
 
             _routeAnchors.Add(result.Anchor);
+            _smoothedAnchorPositions.Add(result.Anchor.transform.position);
         }
         else
         {
@@ -1224,31 +1656,92 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// <summary>
     /// 毎フレーム呼び出し: Tracking 状態のアンカーの座標を使って
     /// 経路を補間し、等間隔にパーティクルを配置し直す。
+    /// 横断区間のドットは CrossingDotColor で着色する。
     /// </summary>
     private void UpdateRouteParticles()
     {
         if (_routeParticleSystem == null || _routeAnchors == null || _routeAnchors.Count < 2) return;
 
-        // 1) Tracking 状態のアンカーから最新ワールド座標を取得
-        var pts = new List<Vector3>();
-        // 前回位置キャッシュ（Tracking 外れ時に使用）
-        for (int i = 0; i < _routeAnchors.Count; i++)
-        {
-            if (_routeAnchors[i].trackingState == TrackingState.Tracking)
-            {
-                pts.Add(_routeAnchors[i].transform.position);
-            }
-            else if (i < _routePoints.Count)
-            {
-                pts.Add(_routePoints[i]); // 前回値を保持
-            }
-        }
+        // 1) スムージング＆トラッキングチェック済みのライブ経路上ポイントを取得
+        var pts = GetLiveRoutePoints();
         if (pts.Count < 2) return;
 
-        // 2) 等間隔の位置リストを生成
-        var dotPositions = new List<Vector3>();
+        // 2) 横断ゾーンのプレ計算（ルート確定時1回のみ、毎フレーム実行しない）
+        if (_crossingZonesDirty)
+        {
+            _precomputedCrossingZones.Clear();
+            if (SidewalkSnapper != null && _currentRouteLatLngs != null && _currentRouteLatLngs.Count >= 2)
+            {
+                bool useLane = SidewalkSnapper.HasLaneCenterData;
+                float accumD = 0f;
+                int segsCount = Mathf.Min(pts.Count, _currentRouteLatLngs.Count) - 1;
+                for (int i = 0; i < segsCount; i++)
+                {
+                    float segLen = (i < pts.Count - 1) ? Vector3.Distance(pts[i], pts[i + 1]) : 0f;
+
+                    List<double> crossings;
+                    if (useLane)
+                    {
+                        crossings = SidewalkSnapper.GetAllLaneCenterCrossingsOnSegment(
+                            _currentRouteLatLngs[i].latitude, _currentRouteLatLngs[i].longitude,
+                            _currentRouteLatLngs[i + 1].latitude, _currentRouteLatLngs[i + 1].longitude);
+                    }
+                    else
+                    {
+                        double first = SidewalkSnapper.GetDistanceToRouteIntersectionCrossing(
+                            _currentRouteLatLngs[i].latitude, _currentRouteLatLngs[i].longitude,
+                            _currentRouteLatLngs[i + 1].latitude, _currentRouteLatLngs[i + 1].longitude);
+                        double second = SidewalkSnapper.GetDistanceToSecondIntersectionCrossing(
+                            _currentRouteLatLngs[i].latitude, _currentRouteLatLngs[i].longitude,
+                            _currentRouteLatLngs[i + 1].latitude, _currentRouteLatLngs[i + 1].longitude);
+                        crossings = new List<double>();
+                        if (first  != double.MaxValue) crossings.Add(first);
+                        if (second != double.MaxValue) crossings.Add(second);
+                        crossings.Sort();
+                    }
+
+                    // crossings を CrossingZoneMergeDistance でグループ化して区間を作る
+                    // ★修正: 最小ゾーン幅 3m を両側に追加（幅ゼロ点問題を解消）
+                    const float MinZoneHalfWidth = 3.0f;
+                    for (int ci = 0; ci < crossings.Count; )
+                    {
+                        float zoneStart = accumD + (float)crossings[ci];
+                        float zoneEnd   = zoneStart;
+                        int cj = ci + 1;
+                        while (cj < crossings.Count && (accumD + (float)crossings[cj]) <= zoneEnd + CrossingZoneMergeDistance)
+                        {
+                            zoneEnd = accumD + (float)crossings[cj];
+                            cj++;
+                        }
+                        // 最小幅を確保（交差が1点のみでもゾーンが見えるようにする）
+                        zoneStart -= MinZoneHalfWidth;
+                        zoneEnd   += MinZoneHalfWidth;
+
+                        // 前の区間とマージできる場合はマージ
+                        if (_precomputedCrossingZones.Count > 0 && zoneStart <= _precomputedCrossingZones[_precomputedCrossingZones.Count - 1].end + CrossingZoneMergeDistance)
+                        {
+                            var last = _precomputedCrossingZones[_precomputedCrossingZones.Count - 1];
+                            _precomputedCrossingZones[_precomputedCrossingZones.Count - 1] = (last.start, Mathf.Max(last.end, zoneEnd));
+                        }
+                        else
+                        {
+                            _precomputedCrossingZones.Add((zoneStart, zoneEnd));
+                        }
+                        ci = cj;
+                    }
+                    accumD += segLen;
+                }
+            }
+            _crossingZonesDirty = false;
+            Debug.Log($"[Crossing] 横断ゾーン再計算完了: {_precomputedCrossingZones.Count} ゾーン");
+        }
+
+        // 3) 等間隔の位置リストを生成（経路距離も記録する）
+        var dotPositions  = new List<Vector3>();
+        var dotDistances  = new List<float>();  // 各ドットの経路上累積距離
         float spacing = Mathf.Max(DotSpacing, 0.1f);
-        float carry = 0f; // 前セグメントからの余り距離
+        float carry   = 0f;
+        float accum   = 0f;
 
         for (int i = 0; i < pts.Count - 1; i++)
         {
@@ -1258,20 +1751,25 @@ public class ARNavigationManager_snap : MonoBehaviour
             if (segLen < 0.001f) continue;
 
             Vector3 dir = (b - a) / segLen;
-            float pos = carry; // このセグメント上の開始位置
+            float pos = carry;
 
             while (pos <= segLen)
             {
                 dotPositions.Add(a + dir * pos);
+                dotDistances.Add(accum + pos);
                 pos += spacing;
             }
-            carry = pos - segLen; // 次セグメントへの繰り越し
+            carry = pos - segLen;
+            accum += segLen;
         }
         // 終点を必ず含める
         if (dotPositions.Count == 0 || Vector3.Distance(dotPositions[dotPositions.Count - 1], pts[pts.Count - 1]) > spacing * 0.5f)
+        {
             dotPositions.Add(pts[pts.Count - 1]);
+            dotDistances.Add(accum);
+        }
 
-        // 3) ParticleSystem にセット
+        // 4) ParticleSystem にセット
         _routeParticleSystem.Clear();
 
         // ルートが確定したタイミングで初めて Renderer を有効化
@@ -1280,16 +1778,23 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         var emitParams = new ParticleSystem.EmitParams();
         emitParams.startSize     = DotSize;
-        emitParams.startColor    = DotColor;
         emitParams.startLifetime = 999999f;
         emitParams.velocity      = Vector3.zero;
 
-        foreach (var p in dotPositions)
+        for (int di = 0; di < dotPositions.Count; di++)
         {
-            emitParams.position = p;
+            float dist = dotDistances[di];
+            bool inCrossing = false;
+            foreach (var zone in _precomputedCrossingZones) // キャッシュ済みゾーンを使用
+            {
+                if (dist >= zone.start && dist <= zone.end) { inCrossing = true; break; }
+            }
+            emitParams.startColor = inCrossing ? CrossingDotColor : DotColor;
+            emitParams.position   = dotPositions[di];
             _routeParticleSystem.Emit(emitParams, 1);
         }
     }
+
 
     /// <summary>
     /// DrawRoute 完了時に一度だけ呼ばれる。ParticleSystem 版。
@@ -1411,8 +1916,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         if (_movingPrefab == null || Camera.main == null) return 0f;
 
         // ルートポイントを取得
-        var pts = new List<Vector3>();
-        foreach (var a in _routeAnchors) pts.Add(a.transform.position);
+        var pts = GetLiveRoutePoints();
         if (pts.Count < 2) return 0f;
 
         // ユーザーの経路上投影点とキャラクター位置の距離（どちらもY無視）
@@ -1420,6 +1924,143 @@ public class ARNavigationManager_snap : MonoBehaviour
         projPoint.y = 0f;
         Vector3 charPos = _movingPrefab.transform.position; charPos.y = 0f;
         return Vector3.Distance(projPoint, charPos);
+    }
+
+    /// <summary>
+    /// キャラクター前方の最寄り道路横断ポイントまでの経路上距離を返す。
+    /// lane_center データがあればそれを優先し、なければ crosswalk_edge にフォールバック。
+    /// 横断停止中またはグレース中は float.MaxValue を返す。
+    /// </summary>
+    private float GetDistanceToNearestRoadCrossing()
+    {
+        if (SidewalkSnapper == null || _currentRouteLatLngs == null || _currentRouteLatLngs.Count < 2
+            || _routeAnchors == null || _routeAnchors.Count < 2)
+        {
+            return float.MaxValue;
+        }
+
+        // 横断停止中またはグレース中は検索しない
+        if (_crossingStopActive || _crossingGraceActive)
+            return float.MaxValue;
+
+        // ★パフォーマンス改善: 0.25秒ごとにのみ再計算（毎フレーム実行しない）
+        if (Time.time < _nextCrossingCheckTime)
+            return _cachedCrossingDist;
+        _nextCrossingCheckTime = Time.time + CrossingCheckInterval;
+
+        // キャラクターの現在の経路上距離（メートル）を計算
+        float totalDist = 0f;
+        var livePts = GetLiveRoutePoints();
+        var segDists = new List<float>(livePts.Count);
+        for (int i = 0; i < livePts.Count - 1; i++)
+        {
+            float d = Vector3.Distance(livePts[i], livePts[i + 1]);
+            segDists.Add(d);
+            totalDist += d;
+        }
+        float charDist = totalDist * _currentRouteProgress;
+
+        bool useLaneCenter = SidewalkSnapper.HasLaneCenterData;
+
+        // 経路上の前方セグメントをチェック
+        float accumDist = 0f;
+        int checkCount = Mathf.Min(livePts.Count, _currentRouteLatLngs.Count);
+        for (int i = 0; i < checkCount - 1; i++)
+        {
+            float segLen = (i < segDists.Count) ? segDists[i] : 0f;
+            if (accumDist + segLen >= charDist - 1.0f)
+            {
+                double crossingDist;
+                if (useLaneCenter)
+                {
+                    crossingDist = SidewalkSnapper.GetDistanceToRouteLaneCenterCrossing(
+                        _currentRouteLatLngs[i].latitude, _currentRouteLatLngs[i].longitude,
+                        _currentRouteLatLngs[i + 1].latitude, _currentRouteLatLngs[i + 1].longitude
+                    );
+                }
+                else
+                {
+                    // フォールバック: crosswalk_edge
+                    crossingDist = SidewalkSnapper.GetDistanceToRouteIntersectionCrossing(
+                        _currentRouteLatLngs[i].latitude, _currentRouteLatLngs[i].longitude,
+                        _currentRouteLatLngs[i + 1].latitude, _currentRouteLatLngs[i + 1].longitude
+                    );
+                }
+
+                if (crossingDist != double.MaxValue)
+                {
+                    float totalDistToCrossing = accumDist + (float)crossingDist;
+                    if (totalDistToCrossing >= charDist - 1.0f)
+                    {
+                        _cachedCrossingDist = Mathf.Max(0f, totalDistToCrossing - charDist);
+                        return _cachedCrossingDist;
+                    }
+                }
+            }
+            accumDist += segLen;
+        }
+
+        _cachedCrossingDist = float.MaxValue;
+        return float.MaxValue;
+    }
+
+    /// <summary>
+    /// キャラクター前方の横断区間の出口進行度（最後の lane_center / crosswalk_edge 交差の progress）を計算する。
+    /// グレース解除判定に使用する。
+    /// </summary>
+    private float CalcCrossingExitProgress(float totalLen, float charDist)
+    {
+        if (totalLen < 0.001f) return _currentRouteProgress + 0.05f;
+
+        bool useLaneCenter = SidewalkSnapper != null && SidewalkSnapper.HasLaneCenterData;
+        var livePts = GetLiveRoutePoints();
+        int checkCount = Mathf.Min(livePts.Count, _currentRouteLatLngs != null ? _currentRouteLatLngs.Count : 0);
+
+        float latestAbsDist = charDist; // 見つかった最も遠い交差距離
+        float accumDist = 0f;
+
+        for (int i = 0; i < checkCount - 1; i++)
+        {
+            float segLen = (i < livePts.Count - 1) ? Vector3.Distance(livePts[i], livePts[i + 1]) : 0f;
+
+            // キャラ付近以降のセグメントを対象に探す
+            if (accumDist + segLen >= charDist - 1.0f)
+            {
+                List<double> crossings;
+                if (useLaneCenter)
+                {
+                    crossings = SidewalkSnapper.GetAllLaneCenterCrossingsOnSegment(
+                        _currentRouteLatLngs[i].latitude, _currentRouteLatLngs[i].longitude,
+                        _currentRouteLatLngs[i + 1].latitude, _currentRouteLatLngs[i + 1].longitude
+                    );
+                }
+                else
+                {
+                    // フォールバック: crosswalk_edge で奥側を探す
+                    double secondDist = SidewalkSnapper.GetDistanceToSecondIntersectionCrossing(
+                        _currentRouteLatLngs[i].latitude, _currentRouteLatLngs[i].longitude,
+                        _currentRouteLatLngs[i + 1].latitude, _currentRouteLatLngs[i + 1].longitude
+                    );
+                    crossings = secondDist != double.MaxValue ? new List<double> { secondDist } : new List<double>();
+                }
+
+                foreach (var c in crossings)
+                {
+                    float absDist = accumDist + (float)c;
+                    // CrossingZoneMergeDistance 以内の連続した横断とみなして最大値を更新
+                    if (absDist >= charDist - 1.0f && absDist <= latestAbsDist + CrossingZoneMergeDistance + 20.0f)
+                    {
+                        if (absDist > latestAbsDist) latestAbsDist = absDist;
+                    }
+                }
+
+                // 現在のキャラ位置から CrossingZoneMergeDistance + 20m を超えたら打ち切る
+                if (accumDist > charDist + CrossingZoneMergeDistance + 25.0f) break;
+            }
+            accumDist += segLen;
+        }
+
+        return Mathf.Clamp01(latestAbsDist / totalLen);
     }
 
     /// <summary>
@@ -1644,9 +2285,15 @@ public class ARNavigationManager_snap : MonoBehaviour
         }
         
         _isMoving = true;
-        _currentRouteProgress = 0f;
         _isPaused = false; // 一時停止フラグをリセット
         _pausedTimeSeconds = 0; // 累積停止時間をリセット
+
+        // フィッティング品質監視の初期化
+        _bestHorizontalAccuracy = float.MaxValue;
+        _navStartTime           = Time.time;
+        _nextFitLogTime         = Time.time;
+        OpenFitLog();
+        if (SaveLogButton != null) SaveLogButton.gameObject.SetActive(true);
         
         // 予定到着時刻をドロップダウンから設定（OnTimeモード・速度の両方に使用）
         _plannedArrivalTime = GetArrivalTimeFromDropdowns();
@@ -1660,13 +2307,30 @@ public class ARNavigationManager_snap : MonoBehaviour
             SetSpeedDropdownToNearest(arrivalSpeed);
         }
 
-        // 移動用プレハブを最初のアンカー位置に作成
+        // 移動用プレハブを配置
+        // アンカー解決中にユーザーが移動しても正しい位置から始められるよう、
+        // 現在のカメラ位置をルート上に投影して最寄り点を開始位置とする
         if (_routeAnchors.Count > 0 && AnchorPrefab != null)
         {
             if (_movingPrefab != null) Destroy(_movingPrefab);
-            
-            // 最初のアンカー（現在地）の位置に配置
-            Vector3 startPosition = _routeAnchors[0].transform.position;
+
+            // ルート上の現在地最寄り点を求める
+            var liveRouteAtStart = GetLiveRoutePoints();
+            Vector3 startPosition;
+            if (liveRouteAtStart.Count >= 2)
+            {
+                var (projectedPoint, projectedProgress) = GetProjectedProgressOnRoute(liveRouteAtStart);
+                // 投影点がルートの先端に近すぎる場合は先頭から開始
+                _currentRouteProgress = Mathf.Clamp(projectedProgress, 0f, 0.95f);
+                startPosition = projectedPoint;
+                Debug.Log($"[Movement] Start position snapped to route: progress={_currentRouteProgress:F3}, pos={startPosition}");
+            }
+            else
+            {
+                _currentRouteProgress = 0f;
+                startPosition = _smoothedAnchorPositions.Count > 0 ? _smoothedAnchorPositions[0] : _routeAnchors[0].transform.position;
+                Debug.Log($"[Movement] Start position fallback to anchor[0]: {startPosition}");
+            }
             _movingPrefab = Instantiate(AnchorPrefab, startPosition, Quaternion.identity);
             _movingPrefab.name = "MovingPrefab";
             _movingPrefab.transform.localScale = new Vector3(1.5f, 1.5f, 1.5f);
@@ -1722,13 +2386,32 @@ public class ARNavigationManager_snap : MonoBehaviour
             Debug.Log($"[Movement] Moving prefab created at start position: {startPosition}");
         }
         
+        _characterVelocity = Vector3.zero; // 移動開始時に速度バッファリセット
         StartMovementButton.interactable = false;
         SetStatusText($"移動開始！速度: {_moveSpeed:F1}m/s");
         
         Debug.Log($"[Movement] Started movement with speed {_moveSpeed:F1}m/s, Route has {_routeAnchors.Count} anchors");
     }
-    
-    
+
+    /// <summary>
+    /// ログ手動保存ボタンクリック：現在のログを即時保存してDownloadsに書き出す
+    /// </summary>
+    private void OnSaveLogButtonClick()
+    {
+        CloseFitLog();
+        if (SaveLogButton != null) SaveLogButton.gameObject.SetActive(false);
+        SetStatusText("ログを保存しました\n（ダウンロードフォルダに保存）");
+        Debug.Log("[Fitting] ログを手動保存しました");
+
+        // 次のナビ再開に備えてすぐに新しいログを開始する
+        if (_isMoving)
+        {
+            _nextFitLogTime = Time.time;
+            OpenFitLog();
+            if (SaveLogButton != null) SaveLogButton.gameObject.SetActive(true);
+        }
+    }
+
     /// <summary>
     /// 移動システムの毎フレーム更新
     /// </summary>
@@ -1738,8 +2421,63 @@ public class ARNavigationManager_snap : MonoBehaviour
         
         // ユーザーとキャラクターの距離を監視
         float distanceFromUser = GetDistanceFromUser();
-        
-        // 一時停止中の場合：ResumeDistanceまで近づかないと再開しない（ヒステリシス）
+
+        // ========================================
+        // 【新方式】道路横断停止ロジック
+        // ========================================
+
+        // [A] 横断手前停止中（_crossingStopActive）
+        if (_crossingStopActive)
+        {
+            // ユーザーの進行度を取得
+            var livePtsStop = GetLiveRoutePoints();
+            var (_, userProgStop) = GetProjectedProgressOnRoute(livePtsStop);
+
+            // ★修正: GPS誤差許容 (約3m分のtolerance) + 距離フォールバック
+            float totalLenStop = 0f;
+            for (int i = 0; i < livePtsStop.Count - 1; i++)
+                totalLenStop += Vector3.Distance(livePtsStop[i], livePtsStop[i + 1]);
+            float progressTolerance = totalLenStop > 0.1f ? 3.0f / totalLenStop : 0.02f;
+
+            // 条件1: プログレスベース（GPS許容誤差込み）
+            bool progressReached = userProgStop >= _crossingStopProgress - progressTolerance;
+            // 条件2: 物理的に十分近い（GPS精度が低い場合のフォールバック）
+            const float CrossingResumeProximity = 3.0f;
+            bool physicallyClose  = distanceFromUser <= CrossingResumeProximity;
+
+            if (progressReached || physicallyClose)
+            {
+                // ユーザーがキャラと同じ進行度に到達 → 横断開始（グレース開始）
+                _crossingStopActive  = false;
+                _crossingGraceActive = true;
+                _characterVelocity   = Vector3.zero;
+                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+                    _movingAnimator.SetBool("IsWalking", true);
+                Debug.Log($"[Crossing] グレース開始。userProg={userProgStop:F3} stopProg={_crossingStopProgress:F3}(tol={progressTolerance:F3}) dist={distanceFromUser:F1}m");
+            }
+            else
+            {
+                // まだユーザーが到達していない → 停止継続
+                if (Time.frameCount % 20 == 0)
+                    SetStatusText($"🚦 車道横断待機中\nユーザー進行度: {userProgStop:F3} / 停止位置: {_crossingStopProgress:F3}(許容: ±{progressTolerance:F3})  距離: {distanceFromUser:F1}m");
+                return;
+            }
+        }
+
+        // [B] グレース中（横断中） → 出口進行度を超えたら解除
+        if (_crossingGraceActive)
+        {
+            if (_currentRouteProgress >= _crossingExitProgress)
+            {
+                _crossingGraceActive = false;
+                Debug.Log($"[Crossing] グレース解除。キャラ進行度 {_currentRouteProgress:F3} が出口 {_crossingExitProgress:F3} を超えました。");
+            }
+            // グレース中はステータス表示のみ、通常の停止チェックへ進む
+            if (Time.frameCount % 20 == 0 && _crossingGraceActive)
+                SetStatusText($"✅ 横断中（グレース期間）... {_currentRouteProgress * 100f:F0}%");
+        }
+
+        // [C] 通常距離チェック（MaxDistanceFromUser / ResumeDistanceFromUser）
         if (_isPaused)
         {
             if (distanceFromUser <= ResumeDistanceFromUser)
@@ -1747,45 +2485,83 @@ public class ARNavigationManager_snap : MonoBehaviour
                 // 一時停止時間を累積
                 float pauseDuration = Time.time - _pauseStartTime;
                 _pausedTimeSeconds += Mathf.RoundToInt(pauseDuration);
-                
+
                 _isPaused = false;
+                _characterVelocity = Vector3.zero;
                 if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
-                {
                     _movingAnimator.SetBool("IsWalking", true);
-                }
                 Debug.Log($"[Navigation] Character resumed - User distance: {distanceFromUser:F1}m (threshold: {ResumeDistanceFromUser:F1}m)");
-                
+
                 // OnTimeモードの場合、到着時刻を維持するために速度を再計算
                 if (_currentMode == NavigationMode.OnTime)
-                {
                     RecalculateSpeedForOnTimeMode();
-                }
-                
-                // アニメーション速度を更新
+
                 UpdateAnimationSpeed();
             }
             else
             {
                 // まだ遠いので一時停止継続
-                return; // 移動処理をスキップ
+                if (Time.frameCount % 30 == 0)
+                {
+                    if (_crossingGraceActive)
+                        SetStatusText($"✅ 横断中（グレース）\n一時停止中（距離: {distanceFromUser:F1}m）");
+                    else
+                        SetStatusText($"一時停止中（距離: {distanceFromUser:F1}m）\nキャラクターに近づくと移動を再開します");
+                }
+                return;
             }
         }
-        // 通常動作中：離れすぎたら一時停止
-        else if (distanceFromUser > MaxDistanceFromUser)
+        // 通常動作中：離れすぎたら一時停止（グレース中は停止しない）
+        else if (distanceFromUser > MaxDistanceFromUser && !_crossingGraceActive)
         {
             _isPaused = true;
-            _pauseStartTime = Time.time; // 一時停止開始時刻を記録
+            _characterVelocity = Vector3.zero;
+            _pauseStartTime = Time.time;
             if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
-            {
                 _movingAnimator.SetBool("IsWalking", false);
-            }
+            SetStatusText($"一時停止中（距離: {distanceFromUser:F1}m）\nキャラクターに近づくと移動を再開します");
             Debug.Log($"[Navigation] Character paused - User too far: {distanceFromUser:F1}m (threshold: {MaxDistanceFromUser:F1}m)");
-            return; // 一時停止中は移動処理をスキップ
+            return;
         }
+
+        // [D] 横断手前停止チェック（グレース中でなく、通常動作中のときのみ）
+        if (!_crossingGraceActive && !_crossingStopActive)
+        {
+            float distToCrossing = GetDistanceToNearestRoadCrossing();
+            if (distToCrossing <= LaneCrossingStopDistance)
+            {
+                // 横断ポイントで停止
+                _crossingStopActive = true;
+                _crossingStopProgress = _currentRouteProgress;
+                _characterVelocity = Vector3.zero;
+                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+                    _movingAnimator.SetBool("IsWalking", false);
+
+                // 出口進行度（最後の lane_center 交差）を計算
+                var livePtsCross = GetLiveRoutePoints();
+                float totalLenCross = 0f;
+                for (int ci = 0; ci < livePtsCross.Count - 1; ci++)
+                    totalLenCross += Vector3.Distance(livePtsCross[ci], livePtsCross[ci + 1]);
+                float charDistCross = totalLenCross * _currentRouteProgress;
+                _crossingExitProgress = CalcCrossingExitProgress(totalLenCross, charDistCross);
+
+                // ★修正: 出口進行度が計算できなかった場合の最小保証を追加
+                float minExitMeters = 10.0f;
+                float minExitProgress = _crossingStopProgress + (totalLenCross > 0.1f ? minExitMeters / totalLenCross : 0.05f);
+                if (_crossingExitProgress <= _crossingStopProgress)
+                {
+                    _crossingExitProgress = Mathf.Min(minExitProgress, 1.0f);
+                    Debug.LogWarning($"[Crossing] 出口進行度が計算できませんでした。最小値を適用: {_crossingExitProgress:F3}");
+                }
+
+                SetStatusText($"🚦 車道横断手前で待機中\nユーザーの到着をお待ちください");
+                Debug.Log($"[Crossing] 横断手前停止。停止進行度: {_crossingStopProgress:F3}、出口進行度: {_crossingExitProgress:F3} (ルート全長: {totalLenCross:F1}m)");
+                return;
+            }
+        }
+
         // 追い越し検知：ユーザーの経路上近接点 vs キャラクターの progress を比較
-        var currentRoutePtsForProjection = new List<Vector3>();
-        for (int i = 0; i < _routeAnchors.Count; i++)
-            currentRoutePtsForProjection.Add(_routeAnchors[i].transform.position);
+        var currentRoutePtsForProjection = GetLiveRoutePoints();
 
         var (_, userProgress) = GetProjectedProgressOnRoute(currentRoutePtsForProjection);
         float charProgress   = _currentRouteProgress;
@@ -1796,8 +2572,11 @@ public class ARNavigationManager_snap : MonoBehaviour
             totalDist3D += Vector3.Distance(currentRoutePtsForProjection[i], currentRoutePtsForProjection[i + 1]);
         float progressDiffMeters = (userProgress - charProgress) * totalDist3D;
 
+        float leadMeters = -progressDiffMeters; // キャラクターがユーザーより前にいる距離(m)
+
         if (progressDiffMeters > OvertakeDistanceThreshold)
         {
+            _isLeadBoosting = false; // 追い越し優先のため距離キープ解除
             // ユーザーがキャラより OvertakeDistanceThreshold 以上前にいる：追い越され状態
             if (!_isOvertaking)
             {
@@ -1835,28 +2614,48 @@ public class ARNavigationManager_snap : MonoBehaviour
                 Debug.Log("[Overtake] 追い越され状態解除");
             }
 
-            // 通常速度処理：OnTimeモードでは到着時刻から逆算、Guideモードでは基本速度を維持
-            if (_currentMode == NavigationMode.OnTime)
+            // --- 前方距離キープ（ユーザー接近時の加速機能） ---
+            if (!_isLeadBoosting && leadMeters < MinLeadDistance)
             {
-                RecalculateSpeedForOnTimeMode();
+                _isLeadBoosting = true;
+                Debug.Log($"[LeadKeep] ユーザー接近検知 (間隔 {leadMeters:F1}m < {MinLeadDistance:F1}m) → {LeadBoostMultiplier}倍速加速開始");
+            }
+            else if (_isLeadBoosting && leadMeters >= TargetLeadDistance)
+            {
+                _isLeadBoosting = false;
+                Debug.Log($"[LeadKeep] 目標間隔到達 (間隔 {leadMeters:F1}m >= {TargetLeadDistance:F1}m) → 通常速度へ復帰");
+            }
+
+            if (_isLeadBoosting)
+            {
+                _moveSpeed = _baseSpeed * LeadBoostMultiplier;
                 UpdateRouteInfo();
-                if (Time.frameCount % 300 == 0)
-                    Debug.Log($"[Navigation] Normal speed (OnTime) - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
+                UpdateAnimationSpeed();
+                if (Time.frameCount % 60 == 0)
+                    Debug.Log($"[LeadKeep] 加速キープ中: 速度={_moveSpeed:F1}m/s 間隔={leadMeters:F1}m (目標 {TargetLeadDistance:F1}m)");
             }
             else
             {
-                _moveSpeed = _baseSpeed; // 通常速度に戻す
-                UpdateRouteInfo();
+                // 通常速度処理：OnTimeモードでは到着時刻から逆算、Guideモードでは基本速度を維持
+                if (_currentMode == NavigationMode.OnTime)
+                {
+                    RecalculateSpeedForOnTimeMode();
+                    UpdateRouteInfo();
+                    if (Time.frameCount % 300 == 0)
+                        Debug.Log($"[Navigation] Normal speed (OnTime) - Speed adjusted to {_moveSpeed:F1}m/s to maintain arrival time");
+                }
+                else
+                {
+                    _moveSpeed = _baseSpeed; // 通常速度に戻す
+                    UpdateRouteInfo();
+                }
+                UpdateAnimationSpeed();
             }
-            UpdateAnimationSpeed();
         }
 
+
         // LineRendererと同じアンカー座標を使用してルート計算
-        List<Vector3> currentRoutePoints = new List<Vector3>();
-        for (int i = 0; i < _routeAnchors.Count; i++)
-        {
-            currentRoutePoints.Add(_routeAnchors[i].transform.position);
-        }
+        List<Vector3> currentRoutePoints = GetLiveRoutePoints();
         
         // 総ルート距離を計算
         float totalDistance = 0f;
@@ -1875,9 +2674,12 @@ public class ARNavigationManager_snap : MonoBehaviour
         {
             _currentRouteProgress = 1.0f;
             _movingPrefab.transform.position = currentRoutePoints[currentRoutePoints.Count - 1];
+            _characterVelocity = Vector3.zero;
             
             // 移動停止
             _isMoving = false;
+            CloseFitLog(); // フィッティングログ終了
+            if (SaveLogButton != null) SaveLogButton.gameObject.SetActive(false);
             
             // アニメーション停止
             if (_movingAnimator != null)
@@ -1891,14 +2693,15 @@ public class ARNavigationManager_snap : MonoBehaviour
             return;
         }
         
-        // 現在の位置を計算（LineRendererと同じ座標系を使用）
+        // 現在の位置を計算（B案: SmoothDamp で滑らかに移動）
         Vector3 previousPosition = _movingPrefab.transform.position;
-        Vector3 currentPosition = GetPositionOnRoute(_currentRouteProgress, currentRoutePoints);
+        Vector3 targetPosition = GetPositionOnRoute(_currentRouteProgress, currentRoutePoints);
+        Vector3 currentPosition = Vector3.SmoothDamp(previousPosition, targetPosition, ref _characterVelocity, Mathf.Max(0.01f, CharSmoothTime));
         _movingPrefab.transform.position = currentPosition;
         
-        // 進行方向を向くように回転
-        Vector3 direction = currentPosition - previousPosition;
-        if (direction.sqrMagnitude > 0.001f) // 移動距離が十分にある場合のみ回転
+        // 進行方向を向くように回転（目標方向を向かせる）
+        Vector3 direction = targetPosition - currentPosition;
+        if (direction.sqrMagnitude > 0.0001f) // 移動距離・オフセットが十分にある場合のみ回転
         {
             Quaternion targetRotation = Quaternion.LookRotation(direction);
             _movingPrefab.transform.rotation = Quaternion.Slerp(_movingPrefab.transform.rotation, targetRotation, Time.deltaTime * 10f);
@@ -1908,7 +2711,18 @@ public class ARNavigationManager_snap : MonoBehaviour
         if (Time.frameCount % 10 == 0)
         {
             float progressPercent = _currentRouteProgress * 100f;
-            SetStatusText($"移動中... {progressPercent:F0}%");
+            if (_crossingStopActive)
+            {
+                SetStatusText($"🚦 車道横断待機中... {progressPercent:F0}%");
+            }
+            else if (_crossingGraceActive)
+            {
+                SetStatusText($"✅ 横断中（グレース）... {progressPercent:F0}%");
+            }
+            else
+            {
+                SetStatusText($"移動中... {progressPercent:F0}%");
+            }
         }
     }
     

@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 using UnityEditor;
 using System.Threading.Tasks;
 using System.Collections.Generic;
@@ -19,8 +19,9 @@ public class RouteDataExporter : EditorWindow
     private double _destinationLatitude  = 35.6908;
     private double _destinationLongitude = 139.7356;
 
-    private string _jsonFileName     = "sidewalk_hosei-u.json";
-    private float  _maxSnapDistance  = 10f;
+    private string _jsonFileName       = "sidewalk_hosei-u_laneCenter.json";
+    private DefaultAsset _jsonFileAsset = null;  // ObjectFieldでアタッチしたJSONファイル
+    private float  _maxSnapDistance   = 10f;
 
     // ── 結果データ ──────────────────────────────────
     private string       _encodedPolyline = "";
@@ -37,11 +38,15 @@ public class RouteDataExporter : EditorWindow
     private bool    _isError       = false;
     private Vector2 _scrollPos     = Vector2.zero;
 
-    // ── 歩道データ ──────────────────────────────────
     private List<SidewalkLineInternal> _sidewalkLines = null;
+    private List<SidewalkLineInternal> _crosswalkEdgeLines = null;
+    private List<SidewalkLineInternal> _laneCenterLines = null; // 車線中心線（横断検知主データ）
+
+
     private static readonly List<string> SnapTargetTypes = new List<string>
         { "sidewalk", "road_left", "road_right" };
     private const double MetersPerDegreeLat = 111320.0;
+
 
     // ─────────────────────────────────────────────────
     [MenuItem("Tools/Route Snap Debugger")]
@@ -77,7 +82,13 @@ public class RouteDataExporter : EditorWindow
         {
             _originLatitude      = 35.6939; _originLongitude      = 139.7354;
             _destinationLatitude = 35.6908; _destinationLongitude = 139.7356;
-            _jsonFileName        = "sidewalk_hosei-u.json";
+            _jsonFileName        = "sidewalk_hosei-u_laneCenter.json";
+        }
+        if (GUILayout.Button("田町校舎→市ヶ谷駅", GUILayout.Height(30)))
+        {
+            _originLatitude      = 35.6957; _originLongitude      = 139.7369;
+            _destinationLatitude = 35.6912; _destinationLongitude = 139.7357;
+            _jsonFileName        = "sidewalk_hosei-u_laneCenter.json";
         }
         if (GUILayout.Button("東京駅→新宿駅", GUILayout.Height(30)))
         {
@@ -89,8 +100,42 @@ public class RouteDataExporter : EditorWindow
 
         // ── スナップ設定 ─────────────────────────────
         EditorGUILayout.LabelField("スナップ設定", EditorStyles.boldLabel);
-        _jsonFileName     = EditorGUILayout.TextField("JSON ファイル名",       _jsonFileName);
-        _maxSnapDistance  = EditorGUILayout.FloatField("最大スナップ距離 (m)", _maxSnapDistance);
+
+        // --- JSONファイル: ObjectField でアタッチ ---
+        EditorGUI.BeginChangeCheck();
+        var newAsset = (DefaultAsset)EditorGUILayout.ObjectField(
+            "歩道JSONファイル", _jsonFileAsset, typeof(DefaultAsset), false);
+        if (EditorGUI.EndChangeCheck())
+        {
+            _jsonFileAsset = newAsset;
+            if (_jsonFileAsset != null)
+            {
+                // アセットパスからファイル名のみ取得
+                string assetPath = AssetDatabase.GetAssetPath(_jsonFileAsset);
+                _jsonFileName = System.IO.Path.GetFileName(assetPath);
+
+                // StreamingAssets フォルダ外であれば警告
+                if (!assetPath.Contains("StreamingAssets"))
+                    Debug.LogWarning($"[RouteSnapDebugger] 選択されたファイルは StreamingAssets フォルダ外にあります: {assetPath}");
+            }
+        }
+
+        // ファイル名テキスト（手入力フォールバック / アタッチ時は読み取り専用表示）
+        using (new EditorGUI.DisabledScope(_jsonFileAsset != null))
+        {
+            string newName = EditorGUILayout.TextField(
+                _jsonFileAsset != null ? "  ↑ ファイル名 (自動)" : "JSON ファイル名 (手入力)",
+                _jsonFileName);
+            if (_jsonFileAsset == null) _jsonFileName = newName;
+        }
+        if (_jsonFileAsset != null)
+        {
+            if (GUILayout.Button("アタッチを解除して手入力に戻す", EditorStyles.miniButton))
+                _jsonFileAsset = null;
+        }
+
+        EditorGUILayout.Space(4);
+        _maxSnapDistance = EditorGUILayout.FloatField("最大スナップ距離 (m)", _maxSnapDistance);
         EditorGUILayout.HelpBox("スナップ対象タイプ: sidewalk / road_left / road_right", MessageType.None);
         EditorGUILayout.Space(8);
 
@@ -140,6 +185,16 @@ public class RouteDataExporter : EditorWindow
             EditorGUILayout.Space(8);
             if (GUILayout.Button("Leafletマップ(HTML)を生成してブラウザで開く", GUILayout.Height(36)))
                 ExportLeafletMap();
+
+            EditorGUILayout.Space(4);
+            if (GUILayout.Button("🎮  シミュレーターで開く", GUILayout.Height(32)))
+            {
+                CrossingSimulatorWindow.OpenFromExporter(
+                    _snappedPath?.Select(p => new LatLngPoint(p.latitude, p.longitude)).ToList(),
+                    _laneCenterLines?.Select(l => l.points).ToList(),
+                    _crosswalkEdgeLines?.Select(l => l.points).ToList()
+                );
+            }
         }
 
         EditorGUILayout.EndScrollView();
@@ -196,16 +251,38 @@ public class RouteDataExporter : EditorWindow
 
     private void LoadSidewalkJson()
     {
-        string path = Path.Combine(Application.streamingAssetsPath, _jsonFileName);
-        if (!File.Exists(path)) { Debug.LogWarning($"[RouteSnapDebugger] JSON not found: {path}"); _sidewalkLines = null; return; }
+        // アセットがアタッチされている場合はそのフルパスを使用、そうでなければ StreamingAssets + ファイル名
+        string path;
+        if (_jsonFileAsset != null)
+        {
+            string assetPath = AssetDatabase.GetAssetPath(_jsonFileAsset);
+            path = System.IO.Path.GetFullPath(assetPath);
+        }
+        else
+        {
+            path = System.IO.Path.Combine(Application.streamingAssetsPath, _jsonFileName);
+        }
+
+        if (!File.Exists(path)) { Debug.LogWarning($"[RouteSnapDebugger] JSON not found: {path}"); _sidewalkLines = null; _crosswalkEdgeLines = null; _laneCenterLines = null; return; }
         var root = JsonUtility.FromJson<SidewalkDataRoot>(File.ReadAllText(path));
-        if (root?.sidewalks == null) { _sidewalkLines = null; return; }
+        if (root?.sidewalks == null) { _sidewalkLines = null; _crosswalkEdgeLines = null; return; }
         _sidewalkLines = root.sidewalks
             .Where(l => l.points != null && l.points.Count >= 2 && SnapTargetTypes.Contains(l.type))
             .Select(l => new SidewalkLineInternal { type = l.type, points = l.points })
             .ToList();
-        Debug.Log($"[RouteSnapDebugger] 歩道JSON: {_sidewalkLines.Count} 本読み込み");
+        _crosswalkEdgeLines = root.sidewalks
+            .Where(l => l.points != null && l.points.Count >= 2 && (l.type == "crosswalk_edge" || l.type == "crosswalk"))
+            .Select(l => new SidewalkLineInternal { type = l.type, points = l.points })
+            .ToList();
+        _laneCenterLines = root.sidewalks
+            .Where(l => l.points != null && l.points.Count >= 2 && l.type == "lane_center")
+            .Select(l => new SidewalkLineInternal { type = l.type, points = l.points })
+            .ToList();
+        Debug.Log($"[RouteSnapDebugger] 歩道JSON: {_sidewalkLines.Count} 本, 歩道車道側エッジ: {_crosswalkEdgeLines.Count} 本, 車線中心線(lane_center): {_laneCenterLines.Count} 本読み込み");
     }
+
+
+
 
     private List<LatLng> ApplySnap(List<LatLng> pts, out int snapped, out int skipped)
     {
@@ -224,6 +301,27 @@ public class RouteDataExporter : EditorWindow
 
     private LatLngPoint SnapToNearest(double lat, double lng, out double nearestDist)
     {
+        // ① sidewalk（歩道中心線）のみで最近傍を探す
+        double sidewalkDist = double.MaxValue;
+        var sidewalkBest = new LatLngPoint(lat, lng);
+        foreach (var way in _sidewalkLines)
+        {
+            if (way.type != "sidewalk") continue;
+            for (int i = 0; i < way.points.Count - 1; i++)
+            {
+                var c = ClosestOnSeg(lat, lng, way.points[i], way.points[i + 1]);
+                double d = DistMeters(lat, lng, c.latitude, c.longitude);
+                if (d < sidewalkDist) { sidewalkDist = d; sidewalkBest = c; }
+            }
+        }
+
+        if (sidewalkDist <= _maxSnapDistance)
+        {
+            nearestDist = sidewalkDist;
+            return sidewalkBest;
+        }
+
+        // ② sidewalk が範囲外の場合のみ全スナップ対象（road_left/road_right等）から探す
         var best = new LatLngPoint(lat, lng); nearestDist = double.MaxValue;
         foreach (var way in _sidewalkLines)
             for (int i = 0; i < way.points.Count - 1; i++)
@@ -260,9 +358,13 @@ public class RouteDataExporter : EditorWindow
     {
         if (_originalPath == null || _snappedPath == null) return;
 
-        string origJs     = ToJsArray(_originalPath);
-        string snapJs     = ToJsArray(_snappedPath);
-        string sidewalkJs = SidewalkJs();
+        string origJs      = ToJsArray(_originalPath);
+        string snapJs      = ToJsArray(_snappedPath);
+        string sidewalkJs  = SidewalkJs();
+        string crossingJs  = CrosswalkEdgeJs();
+        string laneCtrJs   = LaneCenterJs();
+
+
         double cLat = _originalPath.Average(p => p.latitude);
         double cLng = _originalPath.Average(p => p.longitude);
 
@@ -283,14 +385,19 @@ public class RouteDataExporter : EditorWindow
 <div id=""map""></div>
 <div id=""info"">
   起点 → 目的地 &nbsp;|&nbsp; 距離: {_distanceMeters}m &nbsp;|&nbsp; 所要時間: {_duration}<br>
-  スナップ成功: {_snappedCount}点 / スキップ: {_skippedCount}点 &nbsp;|&nbsp; JSON: {_jsonFileName}
+  スナップ成功: {_snappedCount}点 / スキップ: {_skippedCount}点 &nbsp;|&nbsp; 歩道車道側エッジ: {_crosswalkEdgeLines?.Count ?? 0}本 &nbsp;|&nbsp; JSON: {_jsonFileName}
 </div>
+
 <div id=""legend"">
   <b>凡例</b><br>
   <span style=""color:#ef4444"">━ ━</span> スナップ前（元ルート）<br>
   <span style=""color:#22c55e"">━━</span> スナップ後（修正ルート）<br>
   <span style=""color:#93c5fd"">━━</span> 歩道データ（JSON）<br>
+  <span style=""color:#ff8800"">━━</span> 歩道車道側エッジ（横断検知ライン）<br>
+  <span style=""color:#ff00cc"">━━</span> 車線中心線 lane_center（横断検知主データ）<br>
+
   <span style=""color:#facc15"">━━</span> スナップによる移動量
+
 </div>
 <script>
 const map = L.map('map').setView([{cLat:F6},{cLng:F6}],18);
@@ -301,6 +408,15 @@ sat.addTo(map);
 // 歩道JSON（青細線）
 const sw={sidewalkJs};
 sw.forEach(s=>L.polyline(s,{{color:'#93c5fd',weight:2,opacity:0.55}}).addTo(map));
+
+// 車線中心線 lane_center（マゼンタ太線）★横断検知の主データ★
+const laneCtr={laneCtrJs};
+laneCtr.forEach(l=>L.polyline(l,{{color:'#ff00cc',weight:5,opacity:0.9}}).bindTooltip('lane_center（車線中心線）',{{sticky:true}}).addTo(map));
+
+// 歩道車道側エッジ（横断検知ライン: オレンジ）
+const crossings={crossingJs};
+crossings.forEach(c=>L.polyline(c,{{color:'#ff8800',weight:3,opacity:0.75}}).addTo(map));
+
 
 // スナップ前（赤・破線）
 const orig={origJs};
@@ -313,6 +429,48 @@ L.polyline(snap,{{color:'#22c55e',weight:5,opacity:0.95}}).addTo(map);
 // 起点・終点マーカー
 L.circleMarker(orig[0],{{radius:9,color:'#22c55e',fillColor:'#fff',fillOpacity:1,weight:3}}).bindTooltip('起点').addTo(map);
 L.circleMarker(snap[snap.length-1],{{radius:9,color:'#f97316',fillColor:'#fff',fillOpacity:1,weight:3}}).bindTooltip('目的地').addTo(map);
+
+// スナップ後ルートと車両通行ライン/交差点車道境界の交点（横断検知ポイント）を計算して円形マーカー表示
+function getLineIntersection(p1, p2, p3, p4) {{
+  const x1=p1[1], y1=p1[0], x2=p2[1], y2=p2[0];
+  const x3=p3[1], y3=p3[0], x4=p4[1], y4=p4[0];
+  const denom = (y4-y3)*(x2-x1) - (x4-x3)*(y2-y1);
+  if (denom === 0) return null;
+  const ua = ((x4-x3)*(y1-y3) - (y4-y3)*(x1-x3)) / denom;
+  const ub = ((x2-x1)*(y1-y3) - (y2-y1)*(x1-x3)) / denom;
+  if (ua >= 0 && ua <= 1 && ub >= 0 && ub <= 1) {{
+    return [y1 + ua*(y2-y1), x1 + ua*(x2-x1)];
+  }}
+  return null;
+}}
+
+let crossingCount = 0;
+for (let i = 0; i < snap.length - 1; i++) {{
+  // crosswalk_edge との交差
+  for (let j = 0; j < crossings.length; j++) {{
+    const b = crossings[j];
+    for (let k = 0; k < b.length - 1; k++) {{
+      const pt = getLineIntersection(snap[i], snap[i+1], b[k], b[k+1]);
+      if (pt) {{
+        L.circleMarker(pt, {{radius:7,color:'#ff8800',fillColor:'#fff',fillOpacity:1,weight:3}})
+          .bindTooltip('crosswalk_edge 交差 #' + (++crossingCount)).addTo(map);
+      }}
+    }}
+  }}
+  // lane_center との交差（横断検知の主判定）
+  for (let j = 0; j < laneCtr.length; j++) {{
+    const b = laneCtr[j];
+    for (let k = 0; k < b.length - 1; k++) {{
+      const pt = getLineIntersection(snap[i], snap[i+1], b[k], b[k+1]);
+      if (pt) {{
+        L.circleMarker(pt, {{radius:10,color:'#ff00cc',fillColor:'#fff',fillOpacity:1,weight:3}})
+          .bindTooltip('lane_center 交差（横断検知）#' + (++crossingCount)).addTo(map);
+      }}
+    }}
+  }}
+}}
+
+
 
 // スナップによる移動量を黄色線で表示
 orig.forEach((o,i)=>{{
@@ -343,9 +501,25 @@ L.control.layers({{'衛星 (ESRI)':sat,'OpenStreetMap':osm}}).addTo(map);
             _sidewalkLines.Select(l => "[" + string.Join(",", l.points.Select(p => $"[{p.latitude:F8},{p.longitude:F8}]")) + "]")) + "]";
     }
 
+    private string CrosswalkEdgeJs()
+    {
+        if (_crosswalkEdgeLines == null || _crosswalkEdgeLines.Count == 0) return "[]";
+        return "[" + string.Join(",",
+            _crosswalkEdgeLines.Select(l => "[" + string.Join(",", l.points.Select(p => $"[{p.latitude:F8},{p.longitude:F8}]")) + "]")) + "]";
+    }
+
+    private string LaneCenterJs()
+    {
+        if (_laneCenterLines == null || _laneCenterLines.Count == 0) return "[]";
+        return "[" + string.Join(",",
+            _laneCenterLines.Select(l => "[" + string.Join(",", l.points.Select(p => $"[{p.latitude:F8},{p.longitude:F8}]")) + "]")) + "]";
+    }
+
+
     private class SidewalkLineInternal
     {
         public string type;
         public List<LatLngPoint> points;
     }
 }
+
