@@ -169,11 +169,10 @@ public class ARNavigationManager_snap : MonoBehaviour
         NavigateButton.onClick.AddListener(OnNavigateButtonClick);
         StartMovementButton.onClick.AddListener(OnStartMovementClick);
 
-        // ログ手動保存ボタン（移動中のみ表示）
+        // ログ手動保存ボタン（常時表示、ログ状態はステータステキストで確認）
         if (SaveLogButton != null)
         {
             SaveLogButton.onClick.AddListener(OnSaveLogButtonClick);
-            SaveLogButton.gameObject.SetActive(false); // 初期非表示
         }
 
 
@@ -814,7 +813,9 @@ public class ARNavigationManager_snap : MonoBehaviour
         var hDiag = GetHeightDiagnostics();
         string heightStr = $"\n📐 高さ: カメラ{hDiag.camY:F1}m アンカー{hDiag.nearestAnchorY:F1}m 差{hDiag.diffY:F1}m";
 
-        return vpsStr + heightStr;
+        string logStr = _fitLogWriter != null ? "\n📝 ログ取得中" : (_isMoving ? "\n⏸ ログ停止中" : "");
+
+        return vpsStr + heightStr + logStr;
     }
 
     /// <summary>
@@ -908,13 +909,16 @@ public class ARNavigationManager_snap : MonoBehaviour
         _fitLogWriter = null;
         Debug.Log("[Fitting] 走行ログ終了");
 
+        // パスをローカルに退避してからnullクリア（CopyLogToDownloads内で参照するため）
+        string pathToSave = _fitLogTempPath;
+        _fitLogTempPath = null;
+
 #if UNITY_ANDROID && !UNITY_EDITOR
-        if (!string.IsNullOrEmpty(_fitLogTempPath) && System.IO.File.Exists(_fitLogTempPath))
+        if (!string.IsNullOrEmpty(pathToSave) && System.IO.File.Exists(pathToSave))
         {
-            CopyLogToDownloads(_fitLogTempPath);
+            CopyLogToDownloads(pathToSave);
         }
 #endif
-        _fitLogTempPath = null;
     }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -2293,7 +2297,6 @@ public class ARNavigationManager_snap : MonoBehaviour
         _navStartTime           = Time.time;
         _nextFitLogTime         = Time.time;
         OpenFitLog();
-        if (SaveLogButton != null) SaveLogButton.gameObject.SetActive(true);
         
         // 予定到着時刻をドロップダウンから設定（OnTimeモード・速度の両方に使用）
         _plannedArrivalTime = GetArrivalTimeFromDropdowns();
@@ -2394,21 +2397,23 @@ public class ARNavigationManager_snap : MonoBehaviour
     }
 
     /// <summary>
-    /// ログ手動保存ボタンクリック：現在のログを即時保存してDownloadsに書き出す
+    /// ログ手動保存ボタンクリック：現在のログを即時保存してDownloadsに書き出し、
+    /// 直後に新しいログファイルを開始する。
     /// </summary>
     private void OnSaveLogButtonClick()
     {
+        // 現在のログをクローズ（MediaStoreへコピー）
         CloseFitLog();
-        if (SaveLogButton != null) SaveLogButton.gameObject.SetActive(false);
-        SetStatusText("ログを保存しました\n（ダウンロードフォルダに保存）");
         Debug.Log("[Fitting] ログを手動保存しました");
 
-        // 次のナビ再開に備えてすぐに新しいログを開始する
+        // 移動中であれば即座に新しいログを開始
         if (_isMoving)
         {
+            _navStartTime   = Time.time; // elapsed を 0 からリスタート
             _nextFitLogTime = Time.time;
             OpenFitLog();
-            if (SaveLogButton != null) SaveLogButton.gameObject.SetActive(true);
+            // ステータスは GetFittingQualityLine の「📝 ログ取得中」に自動反映される
+            RefreshStatusTextWithAccuracy();
         }
     }
 
@@ -2679,7 +2684,6 @@ public class ARNavigationManager_snap : MonoBehaviour
             // 移動停止
             _isMoving = false;
             CloseFitLog(); // フィッティングログ終了
-            if (SaveLogButton != null) SaveLogButton.gameObject.SetActive(false);
             
             // アニメーション停止
             if (_movingAnimator != null)
