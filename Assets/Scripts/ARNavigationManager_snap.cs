@@ -160,6 +160,7 @@ public class ARNavigationManager_snap : MonoBehaviour
     private System.IO.StreamWriter _fitLogWriter;            // 走行ログCSVライター
     private float _nextFitLogTime = 0f;                      // 次のログ書き込み時刻
     private const float FitLogInterval = 2f;                 // ログ書き込み間隔（秒）
+    private bool  _logJustSaved = false;                     // 手動ログ保存完了表示フラグ
 
 
 
@@ -813,7 +814,19 @@ public class ARNavigationManager_snap : MonoBehaviour
         var hDiag = GetHeightDiagnostics();
         string heightStr = $"\n📐 高さ: カメラ{hDiag.camY:F1}m アンカー{hDiag.nearestAnchorY:F1}m 差{hDiag.diffY:F1}m";
 
-        string logStr = _fitLogWriter != null ? "\n📝 ログ取得中" : (_isMoving ? "\n⏸ ログ停止中" : "");
+        string logStr = "";
+        if (_fitLogWriter != null)
+        {
+            logStr = "\n📝 ログ記録中";
+        }
+        else if (_logJustSaved)
+        {
+            logStr = "\n💾 ログ保存完了";
+        }
+        else if (_isMoving)
+        {
+            logStr = "\n⏸ ログ停止中";
+        }
 
         return vpsStr + heightStr + logStr;
     }
@@ -881,6 +894,7 @@ public class ARNavigationManager_snap : MonoBehaviour
 
     private void OpenFitLog()
     {
+        _logJustSaved = false;
         try
         {
             // 常にアプリ内部ストレージに書き込む（権限不要）
@@ -2397,24 +2411,22 @@ public class ARNavigationManager_snap : MonoBehaviour
     }
 
     /// <summary>
-    /// ログ手動保存ボタンクリック：現在のログを即時保存してDownloadsに書き出し、
-    /// 直後に新しいログファイルを開始する。
+    /// ログ手動保存ボタンクリック：現在のログを保存して閉じ、保存完了を表示する
     /// </summary>
     private void OnSaveLogButtonClick()
     {
-        // 現在のログをクローズ（MediaStoreへコピー）
-        CloseFitLog();
-        Debug.Log("[Fitting] ログを手動保存しました");
-
-        // 移動中であれば即座に新しいログを開始
-        if (_isMoving)
+        if (_fitLogWriter != null)
         {
-            _navStartTime   = Time.time; // elapsed を 0 からリスタート
-            _nextFitLogTime = Time.time;
-            OpenFitLog();
-            // ステータスは GetFittingQualityLine の「📝 ログ取得中」に自動反映される
-            RefreshStatusTextWithAccuracy();
+            CloseFitLog();
+            _logJustSaved = true;
+            Debug.Log("[Fitting] ログを保存・クローズしました");
+            SetStatusText("ログを保存・終了しました");
         }
+        else
+        {
+            SetStatusText("記録中のログはありません");
+        }
+        RefreshStatusTextWithAccuracy();
     }
 
     /// <summary>
