@@ -902,7 +902,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             string name = $"fit_log_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv";
             _fitLogTempPath = System.IO.Path.Combine(dir, name);
             _fitLogWriter = new System.IO.StreamWriter(_fitLogTempPath, false, System.Text.Encoding.UTF8);
-            _fitLogWriter.WriteLine("time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range");
+            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range");
             Debug.Log($"[Fitting] 走行ログ開始: {_fitLogTempPath}");
         }
         catch (System.Exception e)
@@ -1024,10 +1024,12 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         var hDiag = GetHeightDiagnostics();
 
+        string nowStr = System.DateTime.Now.ToString("HH:mm:ss.fff");
+
         try
         {
             _fitLogWriter.WriteLine(
-                $"{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2}"
+                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2}"
             );
             _fitLogWriter.Flush();
         }
