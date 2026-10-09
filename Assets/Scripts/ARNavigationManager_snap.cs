@@ -59,11 +59,17 @@ public class ARNavigationManager_snap : MonoBehaviour
     public float CrossingZoneMergeDistance = 5.0f;
     [Tooltip("横断区間のドットの色")]
     public Color CrossingDotColor = new Color(1f, 0.5f, 0.1f, 0.9f); // オレンジ
+    [Tooltip("横断中、ユーザーがキャラクターよりこの距離（メートル）以上後ろにいたらキャラクターを一時停止する")]
+    public float CrossingLagPauseDistance = 1.0f;
+    [Tooltip("横断中の一時停止から再開する距離（メートル）。ユーザーとの差がこの値以下になったら再開（ヒステリシス）")]
+    public float CrossingLagResumeDistance = 0.5f;
 
     private bool _crossingStopActive  = false;  // 横断手前停止中
     private bool _crossingGraceActive = false;  // 横断中（グレース）
     private float _crossingStopProgress  = 0f; // 停止地点の経路上進行度
     private float _crossingExitProgress  = 0f; // 最後の lane_center 交差を超えたらグレース解除
+    private bool  _crossingLagPaused     = false; // 横断中にユーザーが遅れて一時停止中
+    private float _crossingLagPauseStart = 0f;    // 横断中の一時停止開始時刻
 
     // 後方互換性のため残す（現行ロジックの一部がまだ参照中）
     private bool  _crosswalkGraceActive        = false;
@@ -709,6 +715,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             _crossingZonesDirty  = true;
             _crossingStopActive  = false;
             _crossingGraceActive = false;
+            _crossingLagPaused   = false;
             _cachedCrossingDist  = float.MaxValue;
             _nextCrossingCheckTime = 0f;
 
@@ -2306,6 +2313,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         
         _isMoving = true;
         _isPaused = false; // 一時停止フラグをリセット
+        _crossingLagPaused = false; // 横断中の一時停止フラグをリセット
         _pausedTimeSeconds = 0; // 累積停止時間をリセット
 
         // フィッティング品質監視の初期化
@@ -2432,6 +2440,34 @@ public class ARNavigationManager_snap : MonoBehaviour
     }
 
     /// <summary>
+    /// キャラクターがユーザーよりルート上で何メートル前にいるかを返す。
+    /// プラス: キャラが前（ユーザーが遅れている）、マイナス: ユーザーが前。
+    /// </summary>
+    private float GetCharacterLeadMeters()
+    {
+        var pts = GetLiveRoutePoints();
+        if (pts.Count < 2) return 0f;
+
+        var (_, userProg) = GetProjectedProgressOnRoute(pts);
+        float totalLen = 0f;
+        for (int i = 0; i < pts.Count - 1; i++)
+            totalLen += Vector3.Distance(pts[i], pts[i + 1]);
+
+        return (_currentRouteProgress - userProg) * totalLen;
+    }
+
+    /// <summary>
+    /// 横断中の一時停止を終了する。停止していた時間は到着予定時刻の計算用に累積する。
+    /// </summary>
+    private void EndCrossingLagPause()
+    {
+        if (!_crossingLagPaused) return;
+        _pausedTimeSeconds += Mathf.RoundToInt(Time.time - _crossingLagPauseStart);
+        _crossingLagPaused = false;
+        _characterVelocity = Vector3.zero;
+    }
+
+    /// <summary>
     /// 移動システムの毎フレーム更新
     /// </summary>
     private void UpdateMovement()
@@ -2478,7 +2514,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             {
                 // まだユーザーが到達していない → 停止継続
                 if (Time.frameCount % 20 == 0)
-                    SetStatusText($"🚦 車道横断待機中\nユーザー進行度: {userProgStop:F3} / 停止位置: {_crossingStopProgress:F3}(許容: ±{progressTolerance:F3})  距離: {distanceFromUser:F1}m");
+                    SetStatusText($"🚦 車道横断待機中\n全体進行度: {_currentRouteProgress * 100f:F0}%（ユーザー: {userProgStop * 100f:F0}%）\nユーザー進行度: {userProgStop:F3} / 停止位置: {_crossingStopProgress:F3}(許容: ±{progressTolerance:F3})  距離: {distanceFromUser:F1}m");
                 return;
             }
         }
@@ -2489,12 +2525,43 @@ public class ARNavigationManager_snap : MonoBehaviour
             if (_currentRouteProgress >= _crossingExitProgress)
             {
                 _crossingGraceActive = false;
+                EndCrossingLagPause();
                 Debug.Log($"[Crossing] グレース解除。キャラ進行度 {_currentRouteProgress:F3} が出口 {_crossingExitProgress:F3} を超えました。");
             }
-            // グレース中はステータス表示のみ、通常の停止チェックへ進む
-            if (Time.frameCount % 20 == 0 && _crossingGraceActive)
-                SetStatusText($"✅ 横断中（グレース期間）... {_currentRouteProgress * 100f:F0}%");
         }
+
+        // [B2] 横断中にユーザーがキャラクターより一定距離以上後ろなら一時停止（ヒステリシス付き）
+        if (_crossingGraceActive)
+        {
+            float lagMeters = GetCharacterLeadMeters(); // プラス: キャラがユーザーより前
+            if (!_crossingLagPaused && lagMeters >= CrossingLagPauseDistance)
+            {
+                _crossingLagPaused     = true;
+                _crossingLagPauseStart = Time.time;
+                _characterVelocity     = Vector3.zero;
+                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+                    _movingAnimator.SetBool("IsWalking", false);
+                Debug.Log($"[Crossing] 横断中にユーザーが遅れたため一時停止 (遅れ {lagMeters:F1}m >= {CrossingLagPauseDistance:F1}m)");
+            }
+            else if (_crossingLagPaused && lagMeters <= CrossingLagResumeDistance)
+            {
+                EndCrossingLagPause();
+                if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+                    _movingAnimator.SetBool("IsWalking", true);
+                Debug.Log($"[Crossing] ユーザーが追いついたため横断を再開 (遅れ {lagMeters:F1}m <= {CrossingLagResumeDistance:F1}m)");
+            }
+
+            if (_crossingLagPaused)
+            {
+                if (Time.frameCount % 20 == 0)
+                    SetStatusText($"✅ 横断中（一時停止）\n全体進行度: {_currentRouteProgress * 100f:F0}%\nユーザーの到着をお待ちください（遅れ: {lagMeters:F1}m）");
+                return;
+            }
+        }
+
+        // グレース中のステータス表示（全体進行度つき）
+        if (_crossingGraceActive && Time.frameCount % 20 == 0)
+            SetStatusText($"✅ 横断中（グレース期間）\n全体進行度: {_currentRouteProgress * 100f:F0}%");
 
         // [C] 通常距離チェック（MaxDistanceFromUser / ResumeDistanceFromUser）
         if (_isPaused)
@@ -2523,7 +2590,7 @@ public class ARNavigationManager_snap : MonoBehaviour
                 if (Time.frameCount % 30 == 0)
                 {
                     if (_crossingGraceActive)
-                        SetStatusText($"✅ 横断中（グレース）\n一時停止中（距離: {distanceFromUser:F1}m）");
+                        SetStatusText($"✅ 横断中（グレース）\n全体進行度: {_currentRouteProgress * 100f:F0}%\n一時停止中（距離: {distanceFromUser:F1}m）");
                     else
                         SetStatusText($"一時停止中（距離: {distanceFromUser:F1}m）\nキャラクターに近づくと移動を再開します");
                 }
@@ -2573,7 +2640,7 @@ public class ARNavigationManager_snap : MonoBehaviour
                     Debug.LogWarning($"[Crossing] 出口進行度が計算できませんでした。最小値を適用: {_crossingExitProgress:F3}");
                 }
 
-                SetStatusText($"🚦 車道横断手前で待機中\nユーザーの到着をお待ちください");
+                SetStatusText($"🚦 車道横断手前で待機中\n全体進行度: {_currentRouteProgress * 100f:F0}%\nユーザーの到着をお待ちください");
                 Debug.Log($"[Crossing] 横断手前停止。停止進行度: {_crossingStopProgress:F3}、出口進行度: {_crossingExitProgress:F3} (ルート全長: {totalLenCross:F1}m)");
                 return;
             }
@@ -2731,11 +2798,11 @@ public class ARNavigationManager_snap : MonoBehaviour
             float progressPercent = _currentRouteProgress * 100f;
             if (_crossingStopActive)
             {
-                SetStatusText($"🚦 車道横断待機中... {progressPercent:F0}%");
+                SetStatusText($"🚦 車道横断待機中\n全体進行度: {progressPercent:F0}%");
             }
             else if (_crossingGraceActive)
             {
-                SetStatusText($"✅ 横断中（グレース）... {progressPercent:F0}%");
+                SetStatusText($"✅ 横断中（グレース期間）\n全体進行度: {progressPercent:F0}%");
             }
             else
             {
