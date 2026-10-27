@@ -27,12 +27,14 @@ public class LatLngPoint
 {
     public double latitude;
     public double longitude;
+    public double altitude;
 
     public LatLngPoint() { }
 
-    public LatLngPoint(double lat, double lng)
+    public LatLngPoint(double lat, double lng, double alt = 0.0)
     {
         latitude  = lat;
         longitude = lng;
+        altitude  = alt;
     }
 }

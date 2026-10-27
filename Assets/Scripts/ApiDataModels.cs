@@ -1,6 +1,7 @@
 // ApiDataModels.cs
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 
 // C#オブジェクトとしてJSONを扱うために[Serializable]属性が必要です。
 
@@ -81,6 +82,8 @@ public class LatLng
 {
     public double latitude;
     public double longitude;
+    [JsonIgnore]
+    public double altitude;
 }
 
 // --- Routes API / computeRoutes ---
@@ -94,7 +97,8 @@ public class NewRouteResponse
 [Serializable]
 public class NewRoute
 {
-    public Polyline polyline;    public int distanceMeters;
+    public Polyline polyline;
+    public int distanceMeters;
     public string duration;
 }
 

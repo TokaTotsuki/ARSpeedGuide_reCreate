@@ -44,6 +44,8 @@ public class ARNavigationManager_snap : MonoBehaviour
 
 
     [Header("Navigation Settings")]
+    [Tooltip("キャラクターのスケール倍率（1.0で等身大・約165cm）")]
+    public float CharacterScale = 1.0f;
     public float MaxDistanceFromUser = 10.0f; // ユーザーから離れすぎと判断する距離（メートル）
     public float ResumeDistanceFromUser = 6.0f; // 一時停止後に移動を再開する距離（メートル）
     public float BaseWalkAnimationSpeed = 1.2f; // アニメーション速度の基準となる移動速度（m/s）
@@ -170,6 +172,17 @@ public class ARNavigationManager_snap : MonoBehaviour
 
 
 
+    // ─── 高さ補正 (Step 2 + PLATEAU相対勾配) ─────────────────────────
+    [Header("Height Correction Settings")]
+    [Tooltip("PLATEAUの標高データがある場合は、Terrainアンカーの階段状の高さをPLATEAUの滑らかな相対勾配に置き換える")]
+    public bool UsePlateauRelativeHeight = true;
+
+    private List<double> _routePlateauAltitudes = new List<double>(); // 各アンカーに対応するPLATEAU標高(m)
+    private float _camGroundOffsetY = 0f;
+    private float _camGroundOffsetVelocity = 0f;
+    private const float GroundOffsetSmoothTime = 0.5f;
+    private const float GroundOffsetBlendDistance = 20f; // オフセットのフェードアウト距離
+
     private void Start()
     {
         // ボタンにクリックイベントを登録
@@ -264,6 +277,9 @@ public class ARNavigationManager_snap : MonoBehaviour
         // アンカー座標の平滑化とトラッキングチェックを毎フレーム実行 (A案 + D案)
         UpdateSmoothedAnchorPositions();
 
+        // 局所的な地面推定に基づくY座標オフセットの更新 (Step 2)
+        UpdateGroundOffset();
+
         // ルートアンカーがあれば、毎フレームLineRendererを更新
         UpdateRouteParticles();
         
@@ -356,26 +372,188 @@ public class ARNavigationManager_snap : MonoBehaviour
     }
 
     /// <summary>
-    /// スムージング適用済みのライブ経路上ポイントリストを取得する
+    /// ルート上の進行度 (0-1) に対応する raw（未補正）のアンカー補間Y座標を取得する
+    /// </summary>
+    private float GetRawRouteAnchorY(float progress)
+    {
+        if (_smoothedAnchorPositions == null || _smoothedAnchorPositions.Count == 0) return 0f;
+        if (_smoothedAnchorPositions.Count == 1) return _smoothedAnchorPositions[0].y;
+
+        progress = Mathf.Clamp01(progress);
+        float totalDist = 0f;
+        List<float> segDists = new List<float>(_smoothedAnchorPositions.Count - 1);
+        for (int i = 0; i < _smoothedAnchorPositions.Count - 1; i++)
+        {
+            float d = Vector3.Distance(_smoothedAnchorPositions[i], _smoothedAnchorPositions[i + 1]);
+            segDists.Add(d);
+            totalDist += d;
+        }
+
+        if (totalDist < 0.001f) return _smoothedAnchorPositions[0].y;
+
+        float targetDist = totalDist * progress;
+        float accum = 0f;
+        for (int i = 0; i < segDists.Count; i++)
+        {
+            if (accum + segDists[i] >= targetDist)
+            {
+                float t = segDists[i] > 0.0001f ? (targetDist - accum) / segDists[i] : 0f;
+                return Mathf.Lerp(_smoothedAnchorPositions[i].y, _smoothedAnchorPositions[i + 1].y, t);
+            }
+            accum += segDists[i];
+        }
+        return _smoothedAnchorPositions[_smoothedAnchorPositions.Count - 1].y;
+    }
+
+    /// <summary>
+    /// ルート上の進行度 (0-1) に対応する補間済みのPLATEAU標高(m)と、基準点(0番目)からの相対高低差(m)を取得する
+    /// </summary>
+    private (float plateauAlt, float plateauRelY) GetRoutePlateauHeight(float progress)
+    {
+        if (_routePlateauAltitudes == null || _routePlateauAltitudes.Count == 0 || _smoothedAnchorPositions == null || _smoothedAnchorPositions.Count == 0)
+            return (0f, 0f);
+
+        double baseAlt = 0.0;
+        for (int i = 0; i < _routePlateauAltitudes.Count; i++)
+        {
+            if (_routePlateauAltitudes[i] != 0.0) { baseAlt = _routePlateauAltitudes[i]; break; }
+        }
+        if (baseAlt == 0.0) return (0f, 0f);
+
+        int count = Mathf.Min(_smoothedAnchorPositions.Count, _routePlateauAltitudes.Count);
+        if (count == 1)
+        {
+            float alt0 = (float)_routePlateauAltitudes[0];
+            return (alt0, (float)(_routePlateauAltitudes[0] - baseAlt));
+        }
+
+        progress = Mathf.Clamp01(progress);
+        float totalDist = 0f;
+        List<float> segDists = new List<float>(count - 1);
+        for (int i = 0; i < count - 1; i++)
+        {
+            float d = Vector3.Distance(_smoothedAnchorPositions[i], _smoothedAnchorPositions[i + 1]);
+            segDists.Add(d);
+            totalDist += d;
+        }
+
+        if (totalDist < 0.001f)
+        {
+            float alt0 = (float)_routePlateauAltitudes[0];
+            return (alt0, (float)(_routePlateauAltitudes[0] - baseAlt));
+        }
+
+        float targetDist = totalDist * progress;
+        float accum = 0f;
+        for (int i = 0; i < segDists.Count; i++)
+        {
+            if (accum + segDists[i] >= targetDist)
+            {
+                float t = segDists[i] > 0.0001f ? (targetDist - accum) / segDists[i] : 0f;
+                double aAlt = _routePlateauAltitudes[i]     != 0.0 ? _routePlateauAltitudes[i]     : baseAlt;
+                double bAlt = _routePlateauAltitudes[i + 1] != 0.0 ? _routePlateauAltitudes[i + 1] : baseAlt;
+                double interpAlt = aAlt + t * (bAlt - aAlt);
+                return ((float)interpAlt, (float)(interpAlt - baseAlt));
+            }
+            accum += segDists[i];
+        }
+
+        double lastAlt = _routePlateauAltitudes[count - 1] != 0.0 ? _routePlateauAltitudes[count - 1] : baseAlt;
+        return ((float)lastAlt, (float)(lastAlt - baseAlt));
+    }
+
+    /// <summary>
+    /// インデックス i のアンカーについて、PLATEAU相対勾配を反映した基準Y座標を返す
+    /// （UsePlateauRelativeHeight が true かつ PLATEAU標高が有効な場合: 始点アンカーY + (alt[i] - alt[0])）
+    /// </summary>
+    private float GetBaseAnchorY(int i, float fallbackY)
+    {
+        if (!UsePlateauRelativeHeight || _routePlateauAltitudes == null || i >= _routePlateauAltitudes.Count)
+            return fallbackY;
+
+        double altI = _routePlateauAltitudes[i];
+        if (altI == 0.0) return fallbackY;
+
+        // 基準となる最初の有効なアンカーを探す
+        int baseIdx = -1;
+        for (int k = 0; k < _routePlateauAltitudes.Count; k++)
+        {
+            if (_routePlateauAltitudes[k] != 0.0) { baseIdx = k; break; }
+        }
+        if (baseIdx < 0) return fallbackY;
+
+        float baseWorldY = baseIdx < _smoothedAnchorPositions.Count
+            ? _smoothedAnchorPositions[baseIdx].y
+            : (_routeAnchors != null && baseIdx < _routeAnchors.Count && _routeAnchors[baseIdx] != null
+                ? _routeAnchors[baseIdx].transform.position.y
+                : fallbackY);
+
+        float relY = (float)(altI - _routePlateauAltitudes[baseIdx]);
+        return baseWorldY + relY;
+    }
+
+    private void UpdateGroundOffset()
+    {
+        if (_routeAnchors == null || _routeAnchors.Count < 2 || Camera.main == null) return;
+
+        float camY = Camera.main.transform.position.y;
+        float estimatedGroundY = camY - EyeHeightMeters;
+
+        // ユーザーの現在地（カメラ位置）をルートに投影して、ユーザー足元の基準Yを取得
+        var (projPoint, userProgress) = GetProjectedProgressOnRoute(_smoothedAnchorPositions);
+        float userGroundBaseY;
+        var (plateauAlt, plateauRelY) = GetRoutePlateauHeight(userProgress);
+        if (UsePlateauRelativeHeight && plateauAlt != 0f && _smoothedAnchorPositions.Count > 0)
+        {
+            userGroundBaseY = _smoothedAnchorPositions[0].y + plateauRelY;
+        }
+        else
+        {
+            userGroundBaseY = GetRawRouteAnchorY(userProgress);
+        }
+
+        float targetOffsetY = estimatedGroundY - userGroundBaseY;
+
+        // 手ブレなどを考慮してオフセットを滑らかに更新
+        _camGroundOffsetY = Mathf.SmoothDamp(_camGroundOffsetY, targetOffsetY, ref _camGroundOffsetVelocity, GroundOffsetSmoothTime);
+    }
+
+    /// <summary>
+    /// スムージング適用済み、かつPLATEAU相対勾配＋Step 2（推定地面）のY座標補正を施したポイントリストを取得する
     /// </summary>
     private List<Vector3> GetLiveRoutePoints()
     {
         if (_routeAnchors == null) return new List<Vector3>();
         var pts = new List<Vector3>(_routeAnchors.Count);
+        
+        Vector3 camPos = Camera.main != null ? Camera.main.transform.position : Vector3.zero;
+
         for (int i = 0; i < _routeAnchors.Count; i++)
         {
+            Vector3 pt = Vector3.zero;
             if (i < _smoothedAnchorPositions.Count)
             {
-                pts.Add(_smoothedAnchorPositions[i]);
+                pt = _smoothedAnchorPositions[i];
             }
             else if (_routeAnchors[i] != null && _routeAnchors[i].trackingState == TrackingState.Tracking)
             {
-                pts.Add(_routeAnchors[i].transform.position);
+                pt = _routeAnchors[i].transform.position;
             }
             else if (i < _routePoints.Count)
             {
-                pts.Add(_routePoints[i]);
+                pt = _routePoints[i];
             }
+
+            // ④ PLATEAUの相対勾配がある場合は、Terrainアンカーの階段状Yを滑らかなPLATEAU相対高さに置き換える
+            pt.y = GetBaseAnchorY(i, pt.y);
+
+            // Step 2: 距離に応じた推定地面オフセットの適用
+            // カメラからの距離を求め、遠方になるにつれオフセットを0にフェードアウトさせる
+            float distToCam = Vector3.Distance(new Vector3(pt.x, 0, pt.z), new Vector3(camPos.x, 0, camPos.z));
+            float blendWeight = Mathf.Clamp01(1f - (distToCam / GroundOffsetBlendDistance));
+            pt.y += _camGroundOffsetY * blendWeight;
+
+            pts.Add(pt);
         }
         return pts;
     }
@@ -625,7 +803,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         var requestBody = new
         {
             origin = new { location = new { latLng = new { latitude = currentPose.Latitude, longitude = currentPose.Longitude } } },
-            destination = new { location = new { latLng = destinationPlace.location } },
+            destination = new { location = new { latLng = new { latitude = destinationPlace.location.latitude, longitude = destinationPlace.location.longitude } } },
             travelMode = "WALK"
         };
         string jsonRequestBody = JsonConvert.SerializeObject(requestBody);
@@ -765,13 +943,13 @@ public class ARNavigationManager_snap : MonoBehaviour
         int total = _smoothedAnchorPositions?.Count ?? 0;
         if (total > 0)
         {
-            // 進行度から現在位置周辺のアンカーを取得
-            int currentIdx = Mathf.Clamp(Mathf.FloorToInt(_currentRouteProgress * total), 0, total - 1);
-            nearestAnchorY = _smoothedAnchorPositions[currentIdx].y;
+            // 進行度から現在位置直下の補間アンカー高さを取得
+            nearestAnchorY = GetRawRouteAnchorY(_currentRouteProgress);
             
             // 前方5アンカーの高さの変動幅を計算
-            float minY = nearestAnchorY;
-            float maxY = nearestAnchorY;
+            int currentIdx = Mathf.Clamp(Mathf.FloorToInt(_currentRouteProgress * total), 0, total - 1);
+            float minY = _smoothedAnchorPositions[currentIdx].y;
+            float maxY = _smoothedAnchorPositions[currentIdx].y;
             int checkCount = Mathf.Min(5, total - currentIdx);
             for (int i = 0; i < checkCount; i++)
             {
@@ -784,6 +962,45 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         return (camY, nearestAnchorY, camY - nearestAnchorY, rangeY);
     }
+
+    /// <summary>
+    /// 移動中のキャラクターの実寸（ワールド空間）を Renderer.bounds から取得する。
+    /// スケール（localScale）や親の影響を含んだ「実際に画面に出ている大きさ」。
+    /// 取得できない場合は false を返す。
+    /// </summary>
+    private bool TryGetCharacterWorldBounds(out float height, out float footY, out float headY)
+    {
+        height = footY = headY = 0f;
+        GameObject target = _movingPrefab != null ? _movingPrefab : _currentLocationCharacter;
+        if (target == null) return false;
+
+        // 子オブジェクトのRendererを使い回す（ログは2秒間隔なので毎回取得でも負荷は小さいが、
+        // 対象が変わったときだけ再取得してGCを避ける）
+        if (_charBoundsTarget != target)
+        {
+            _charBoundsTarget    = target;
+            _charBoundsRenderers = target.GetComponentsInChildren<Renderer>();
+        }
+        if (_charBoundsRenderers == null || _charBoundsRenderers.Length == 0) return false;
+
+        bool has = false;
+        Bounds b = default;
+        foreach (var r in _charBoundsRenderers)
+        {
+            if (r == null || !r.enabled) continue;
+            if (!has) { b = r.bounds; has = true; }
+            else      { b.Encapsulate(r.bounds); }
+        }
+        if (!has) return false;
+
+        footY  = b.min.y;
+        headY  = b.max.y;
+        height = b.size.y;
+        return true;
+    }
+
+    private GameObject _charBoundsTarget;       // 実寸計測の対象キャラクター
+    private Renderer[] _charBoundsRenderers;    // 対象のRendererキャッシュ
 
     /// <summary>
     /// VPSフィッティング品質の1行サマリー文字列を生成する。
@@ -899,6 +1116,8 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// </summary>
     private string _fitLogTempPath; // 一時ファイルパス（内部ストレージ）
 
+    private const float EyeHeightMeters = 1.5f;
+
     private void OpenFitLog()
     {
         _logJustSaved = false;
@@ -909,7 +1128,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             string name = $"fit_log_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv";
             _fitLogTempPath = System.IO.Path.Combine(dir, name);
             _fitLogWriter = new System.IO.StreamWriter(_fitLogTempPath, false, System.Text.Encoding.UTF8);
-            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range");
+            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range,char_height,char_foot_y,char_head_y,est_ground_y,ground_anchor_diff,char_pos_y,raw_anchor_y,ground_offset_y,char_blend_weight,plateau_alt,plateau_rel_y");
             Debug.Log($"[Fitting] 走行ログ開始: {_fitLogTempPath}");
         }
         catch (System.Exception e)
@@ -1031,12 +1250,33 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         var hDiag = GetHeightDiagnostics();
 
+        float charHeight = 0f, charFootY = 0f, charHeadY = 0f;
+        TryGetCharacterWorldBounds(out charHeight, out charFootY, out charHeadY);
+
+        float estimatedGroundY = hDiag.camY - EyeHeightMeters;
+        float groundAnchorDiff = estimatedGroundY - hDiag.nearestAnchorY;
+
+        float charPosY = _movingPrefab != null ? _movingPrefab.transform.position.y : (_currentLocationCharacter != null ? _currentLocationCharacter.transform.position.y : 0f);
+        float rawAnchorY = hDiag.nearestAnchorY;
+        float groundOffsetY = _camGroundOffsetY;
+
+        float charBlendWeight = 0f;
+        if (Camera.main != null && _movingPrefab != null)
+        {
+            Vector3 camP = Camera.main.transform.position;
+            Vector3 chrP = _movingPrefab.transform.position;
+            float distToCam = Vector3.Distance(new Vector3(chrP.x, 0, chrP.z), new Vector3(camP.x, 0, camP.z));
+            charBlendWeight = Mathf.Clamp01(1f - (distToCam / GroundOffsetBlendDistance));
+        }
+
+        var (plateauAlt, plateauRelY) = GetRoutePlateauHeight(_currentRouteProgress);
+
         string nowStr = System.DateTime.Now.ToString("HH:mm:ss.fff");
 
         try
         {
             _fitLogWriter.WriteLine(
-                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2}"
+                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2},{charHeight:F3},{charFootY:F3},{charHeadY:F3},{estimatedGroundY:F3},{groundAnchorDiff:F3},{charPosY:F3},{rawAnchorY:F3},{groundOffsetY:F3},{charBlendWeight:F3},{plateauAlt:F3},{plateauRelY:F3}"
             );
             _fitLogWriter.Flush();
         }
@@ -1417,6 +1657,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         _routeAnchors.Clear();
         _routePoints.Clear();
         _smoothedAnchorPositions.Clear();
+        _routePlateauAltitudes.Clear();
         _characterVelocity = Vector3.zero;
 
         // LineRendererをリセット
@@ -1496,7 +1737,7 @@ public class ARNavigationManager_snap : MonoBehaviour
                         anchorObject.transform.SetParent(result.Anchor.transform, false);                    // ローカル位置とローカル回転をリセット（アンカーと同じ位置・回転にする）
                     anchorObject.transform.localPosition = Vector3.zero;
                     anchorObject.transform.localRotation = Quaternion.identity;
-                    anchorObject.transform.localScale = new Vector3(1.5f, 1.5f, 1.5f);
+                    anchorObject.transform.localScale = Vector3.one * Mathf.Max(0.1f, CharacterScale);
                     
                     // SkinnedMeshRendererのbounds問題を修正（視錐台カリング対策）
                     var skinnedRenderers = anchorObject.GetComponentsInChildren<SkinnedMeshRenderer>();
@@ -1552,6 +1793,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             
             _routeAnchors.Add(result.Anchor);
             _smoothedAnchorPositions.Add(result.Anchor.transform.position);
+            _routePlateauAltitudes.Add(point.altitude);
         }
         else
         {
@@ -1573,7 +1815,7 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         if (result.TerrainAnchorState == TerrainAnchorState.Success && result.Anchor != null)
         {
-            Debug.Log($"[Anchor] 解決成功 [{_routeAnchors.Count}] TrackingState:{result.Anchor.trackingState}");
+            Debug.Log($"[Anchor] 解決成功 [{_routeAnchors.Count}] TrackingState:{result.Anchor.trackingState} PlateauAlt:{point.altitude:F2}m");
 
             // アンカーを世界座標系のルートに移動（親子関係を解除）
             result.Anchor.transform.SetParent(null, true);
@@ -1588,7 +1830,7 @@ public class ARNavigationManager_snap : MonoBehaviour
                 anchorObject.transform.SetParent(result.Anchor.transform, false);
                 anchorObject.transform.localPosition = Vector3.zero;
                 anchorObject.transform.localRotation = Quaternion.identity;
-                anchorObject.transform.localScale    = new Vector3(1.5f, 1.5f, 1.5f);
+                anchorObject.transform.localScale    = Vector3.one * Mathf.Max(0.1f, CharacterScale);
 
                 foreach (var sr in anchorObject.GetComponentsInChildren<SkinnedMeshRenderer>())
                     sr.updateWhenOffscreen = true;
@@ -1601,6 +1843,7 @@ public class ARNavigationManager_snap : MonoBehaviour
 
             _routeAnchors.Add(result.Anchor);
             _smoothedAnchorPositions.Add(result.Anchor.transform.position);
+            _routePlateauAltitudes.Add(point.altitude);
         }
         else
         {
@@ -2360,7 +2603,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             }
             _movingPrefab = Instantiate(AnchorPrefab, startPosition, Quaternion.identity);
             _movingPrefab.name = "MovingPrefab";
-            _movingPrefab.transform.localScale = new Vector3(1.5f, 1.5f, 1.5f);
+            _movingPrefab.transform.localScale = Vector3.one * Mathf.Max(0.1f, CharacterScale);
             
             // SkinnedMeshRendererのbounds問題を修正（視錐台カリング対策）
             var skinnedRenderers = _movingPrefab.GetComponentsInChildren<SkinnedMeshRenderer>();

@@ -141,13 +141,23 @@ public class SidewalkSnapper_fromJSON : MonoBehaviour
 
             if (dist <= MaxSnapDistance)
             {
-                result.Add(new LatLng { latitude = snapped.latitude, longitude = snapped.longitude });
+                result.Add(new LatLng
+                {
+                    latitude  = snapped.latitude,
+                    longitude = snapped.longitude,
+                    altitude  = snapped.altitude
+                });
                 snappedCount++;
             }
             else
             {
-                // 歩道が遠すぎる場合は元の点を維持
-                result.Add(point);
+                // 歩道が遠すぎる場合でも、最寄り線分に標高データがあれば標高だけ補間値を引き継ぐ
+                result.Add(new LatLng
+                {
+                    latitude  = point.latitude,
+                    longitude = point.longitude,
+                    altitude  = snapped.altitude != 0.0 ? snapped.altitude : point.altitude
+                });
                 skippedCount++;
             }
         }
@@ -209,7 +219,7 @@ public class SidewalkSnapper_fromJSON : MonoBehaviour
 
 
     /// <summary>
-    /// 緯度経度の線分(a-b)上への最近傍点を返す
+    /// 緯度経度の線分(a-b)上への最近傍点を返す（標高 altitude も内分比 t で線形補間）
     /// </summary>
     LatLngPoint ClosestPointOnSegmentLatLng(
         double pLat, double pLng,
@@ -235,9 +245,18 @@ public class SidewalkSnapper_fromJSON : MonoBehaviour
         double t = System.Math.Max(0, System.Math.Min(1,
             ((px - ax) * abx + (py - ay) * aby) / len2));
 
+        double interpAlt;
+        if (a.altitude != 0.0 && b.altitude != 0.0)
+            interpAlt = a.altitude + t * (b.altitude - a.altitude);
+        else if (a.altitude != 0.0)
+            interpAlt = a.altitude;
+        else
+            interpAlt = b.altitude;
+
         return new LatLngPoint(
             (ay + t * aby) / MetersPerDegreeLat,
-            (ax + t * abx) / metersPerDegreeLng
+            (ax + t * abx) / metersPerDegreeLng,
+            interpAlt
         );
     }
 
