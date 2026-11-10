@@ -26,6 +26,25 @@ public static class CatSetupUtility
         importer.materialLocation = ModelImporterMaterialLocation.InPrefab;
         importer.SaveAndReimport();
 
+        // Create and assign Cat_Material using the extracted Cat_Atlas.png texture
+        string texPath = "Assets/Materials/Cat_Atlas.png";
+        TextureImporter texImporter = AssetImporter.GetAtPath(texPath) as TextureImporter;
+        if (texImporter != null)
+        {
+            texImporter.filterMode = FilterMode.Point; // パレットテクスチャなのでにじみを防ぐ
+            texImporter.textureCompression = TextureImporterCompression.Uncompressed;
+            texImporter.SaveAndReimport();
+        }
+        Texture2D catAtlasTex = AssetDatabase.LoadAssetAtPath<Texture2D>(texPath);
+        Material catMat = CreateOrLoadMaterial("Assets/Materials/Cat_Material.mat", Color.white);
+        if (catAtlasTex != null)
+        {
+            catMat.mainTexture = catAtlasTex;
+            if (catMat.HasProperty("_BaseMap"))
+                catMat.SetTexture("_BaseMap", catAtlasTex);
+            EditorUtility.SetDirty(catMat);
+        }
+
         // 3. Configure Animation Clips (Loop Time for Idle, Walk, Run)
         ModelImporterClipAnimation[] defaultClips = importer.defaultClipAnimations;
         if (defaultClips != null && defaultClips.Length > 0)
@@ -111,6 +130,12 @@ public static class CatSetupUtility
         SkinnedMeshRenderer smr = instance.GetComponentInChildren<SkinnedMeshRenderer>();
         if (smr != null)
         {
+            if (catMat != null)
+            {
+                Material[] mats = new Material[smr.sharedMaterials.Length];
+                for (int m = 0; m < mats.Length; m++) mats[m] = catMat;
+                smr.sharedMaterials = mats;
+            }
             Bounds b = smr.bounds;
             Debug.Log($"[CatSetup] Cat SkinnedMeshRenderer bounds: size=({b.size.x:F2}, {b.size.y:F2}, {b.size.z:F2}), min.y={b.min.y:F3}, max.y={b.max.y:F3}");
         }
