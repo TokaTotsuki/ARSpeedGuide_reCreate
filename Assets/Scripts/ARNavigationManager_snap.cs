@@ -67,10 +67,14 @@ public class ARNavigationManager_snap : MonoBehaviour
     public float CrossingZoneMergeDistance = 5.0f;
     [Tooltip("横断区間のドットの色")]
     public Color CrossingDotColor = new Color(1f, 0.5f, 0.1f, 0.9f); // オレンジ
-    [Tooltip("横断中、ユーザーがキャラクターよりこの距離（メートル）以上後ろにいたらキャラクターを一時停止する")]
-    public float CrossingLagPauseDistance = 1.0f;
+    [Tooltip("横断中（ユーザーが実際に停止線を越えた後）、ユーザーがキャラクターよりこの距離（メートル）以上後ろにいたら一時停止する")]
+    public float CrossingLagPauseDistance = 5.0f;
     [Tooltip("横断中の一時停止から再開する距離（メートル）。ユーザーとの差がこの値以下になったら再開（ヒステリシス）")]
-    public float CrossingLagResumeDistance = 0.5f;
+    public float CrossingLagResumeDistance = 3.0f;
+    [Tooltip("フライング発進防止：ユーザーがまだ停止線を越えていない（横断開始していない）間にキャラクターが先行できる上限距離（メートル）")]
+    public float CrossingEarlyStopDistance = 2.5f;
+    [Tooltip("フライング発進による早期停止から再開する距離（メートル）")]
+    public float CrossingEarlyResumeDistance = 1.5f;
 
     private bool _crossingStopActive  = false;  // 横断手前停止中
     private bool _crossingGraceActive = false;  // 横断中（グレース）
@@ -180,16 +184,28 @@ public class ARNavigationManager_snap : MonoBehaviour
 
 
 
-    // ─── 高さ補正 (Step 2 + PLATEAU相対勾配) ─────────────────────────
+    // ─── 高さ補正 (Step 2 + PLATEAU相対勾配 + 一定距離リベース) ──────────────
     [Header("Height Correction Settings")]
     [Tooltip("PLATEAUの標高データがある場合は、Terrainアンカーの階段状の高さをPLATEAUの滑らかな相対勾配に置き換える")]
     public bool UsePlateauRelativeHeight = true;
+    [Tooltip("カメラのYドリフト累積をリセット（リベース）する歩行距離間隔（メートル）。0以下で無効")]
+    public float HeightResetDistance = 50.0f;
 
     private List<double> _routePlateauAltitudes = new List<double>(); // 各アンカーに対応するPLATEAU標高(m)
     private float _camGroundOffsetY = 0f;
     private float _camGroundOffsetVelocity = 0f;
     private const float GroundOffsetSmoothTime = 0.5f;
     private const float GroundOffsetBlendDistance = 20f; // オフセットのフェードアウト距離
+
+    // 50mごとの高さ基準リセット（リベース）管理用
+    private float _rebaseCumulativeOffsetY = 0f;      // 基準高さへの累積リセット補正量（目標値）
+    private float _smoothedRebaseOffsetY   = 0f;      // 滑らかに反映する現在の補正量
+    private float _rebaseOffsetVelocity    = 0f;      // SmoothDamp用速度
+    private const float RebaseSmoothTime   = 1.0f;    // リセット時の遷移時間（秒）
+    private Vector2 _lastRebaseCamXZ       = Vector2.zero;
+    private bool _hasRebaseOrigin          = false;
+    private float _distSinceLastRebase     = 0f;
+    private int _rebaseCount               = 0;
 
     private void Start()
     {
@@ -474,16 +490,16 @@ public class ARNavigationManager_snap : MonoBehaviour
     }
 
     /// <summary>
-    /// インデックス i のアンカーについて、PLATEAU相対勾配を反映した基準Y座標を返す
-    /// （UsePlateauRelativeHeight が true かつ PLATEAU標高が有効な場合: 始点アンカーY + (alt[i] - alt[0])）
+    /// インデックス i のアンカーについて、PLATEAU相対勾配＋50mごとのリベース補正を反映した基準Y座標を返す
+    /// （UsePlateauRelativeHeight が true かつ PLATEAU標高が有効な場合: 始点アンカーY + _smoothedRebaseOffsetY + (alt[i] - alt[0])）
     /// </summary>
     private float GetBaseAnchorY(int i, float fallbackY)
     {
         if (!UsePlateauRelativeHeight || _routePlateauAltitudes == null || i >= _routePlateauAltitudes.Count)
-            return fallbackY;
+            return fallbackY + _smoothedRebaseOffsetY;
 
         double altI = _routePlateauAltitudes[i];
-        if (altI == 0.0) return fallbackY;
+        if (altI == 0.0) return fallbackY + _smoothedRebaseOffsetY;
 
         // 基準となる最初の有効なアンカーを探す
         int baseIdx = -1;
@@ -491,7 +507,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         {
             if (_routePlateauAltitudes[k] != 0.0) { baseIdx = k; break; }
         }
-        if (baseIdx < 0) return fallbackY;
+        if (baseIdx < 0) return fallbackY + _smoothedRebaseOffsetY;
 
         float baseWorldY = baseIdx < _smoothedAnchorPositions.Count
             ? _smoothedAnchorPositions[baseIdx].y
@@ -500,14 +516,52 @@ public class ARNavigationManager_snap : MonoBehaviour
                 : fallbackY);
 
         float relY = (float)(altI - _routePlateauAltitudes[baseIdx]);
-        return baseWorldY + relY;
+        return baseWorldY + _smoothedRebaseOffsetY + relY;
     }
 
     private void UpdateGroundOffset()
     {
         if (_routeAnchors == null || _routeAnchors.Count < 2 || Camera.main == null) return;
 
-        float camY = Camera.main.transform.position.y;
+        Vector3 camPos = Camera.main.transform.position;
+        Vector2 camXZ  = new Vector2(camPos.x, camPos.z);
+
+        // ── 一定距離（HeightResetDistance = 50m）ごとの高さ基準リセット（リベース）判定 ──
+        if (!_hasRebaseOrigin)
+        {
+            _lastRebaseCamXZ   = camXZ;
+            _hasRebaseOrigin   = true;
+            _distSinceLastRebase = 0f;
+        }
+        else if (HeightResetDistance > 0f)
+        {
+            float stepDist = Vector2.Distance(camXZ, _lastRebaseCamXZ);
+            // 1フレームの異常ジャンプ（ワープ等）を除き歩行距離を積算
+            if (stepDist > 0.001f && stepDist < 10.0f)
+            {
+                _distSinceLastRebase += stepDist;
+                _lastRebaseCamXZ = camXZ;
+            }
+            else if (stepDist >= 10.0f)
+            {
+                _lastRebaseCamXZ = camXZ;
+            }
+
+            if (_distSinceLastRebase >= HeightResetDistance)
+            {
+                // 現在たまっている _camGroundOffsetY（カメラ足元高さと基準アンカー＋PLATEAU高さのズレ）を
+                // 基準高さ側（_rebaseCumulativeOffsetY）に吸収させ、ground_offset_y を 0 にリセットする
+                _rebaseCumulativeOffsetY += _camGroundOffsetY;
+                _distSinceLastRebase = 0f;
+                _rebaseCount++;
+                Debug.Log($"[HeightRebase] #{_rebaseCount}: {HeightResetDistance:F0}m歩行到達 → 累積ドリフト {_camGroundOffsetY:+0.00;-0.00;0.00}m を基準高さへ吸収リセット (TotalRebase={_rebaseCumulativeOffsetY:+0.00;-0.00;0.00}m)");
+            }
+        }
+
+        // リベース補正量を滑らかに更新（リセットの瞬間にドットやキャラが跳ねないようにする）
+        _smoothedRebaseOffsetY = Mathf.SmoothDamp(_smoothedRebaseOffsetY, _rebaseCumulativeOffsetY, ref _rebaseOffsetVelocity, RebaseSmoothTime);
+
+        float camY = camPos.y;
         float estimatedGroundY = camY - EyeHeightMeters;
 
         // ユーザーの現在地（カメラ位置）をルートに投影して、ユーザー足元の基準Yを取得
@@ -516,11 +570,11 @@ public class ARNavigationManager_snap : MonoBehaviour
         var (plateauAlt, plateauRelY) = GetRoutePlateauHeight(userProgress);
         if (UsePlateauRelativeHeight && plateauAlt != 0f && _smoothedAnchorPositions.Count > 0)
         {
-            userGroundBaseY = _smoothedAnchorPositions[0].y + plateauRelY;
+            userGroundBaseY = _smoothedAnchorPositions[0].y + _smoothedRebaseOffsetY + plateauRelY;
         }
         else
         {
-            userGroundBaseY = GetRawRouteAnchorY(userProgress);
+            userGroundBaseY = GetRawRouteAnchorY(userProgress) + _smoothedRebaseOffsetY;
         }
 
         float targetOffsetY = estimatedGroundY - userGroundBaseY;
@@ -1139,7 +1193,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             string name = $"fit_log_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv";
             _fitLogTempPath = System.IO.Path.Combine(dir, name);
             _fitLogWriter = new System.IO.StreamWriter(_fitLogTempPath, false, System.Text.Encoding.UTF8);
-            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range,char_height,char_foot_y,char_head_y,est_ground_y,ground_anchor_diff,char_pos_y,raw_anchor_y,ground_offset_y,char_blend_weight,plateau_alt,plateau_rel_y");
+            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range,char_height,char_foot_y,char_head_y,est_ground_y,ground_anchor_diff,char_pos_y,raw_anchor_y,ground_offset_y,char_blend_weight,plateau_alt,plateau_rel_y,rebase_count,rebase_offset_y,dist_since_rebase");
             Debug.Log($"[Fitting] 走行ログ開始: {_fitLogTempPath}");
         }
         catch (System.Exception e)
@@ -1287,7 +1341,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         try
         {
             _fitLogWriter.WriteLine(
-                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2},{charHeight:F3},{charFootY:F3},{charHeadY:F3},{estimatedGroundY:F3},{groundAnchorDiff:F3},{charPosY:F3},{rawAnchorY:F3},{groundOffsetY:F3},{charBlendWeight:F3},{plateauAlt:F3},{plateauRelY:F3}"
+                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2},{charHeight:F3},{charFootY:F3},{charHeadY:F3},{estimatedGroundY:F3},{groundAnchorDiff:F3},{charPosY:F3},{rawAnchorY:F3},{groundOffsetY:F3},{charBlendWeight:F3},{plateauAlt:F3},{plateauRelY:F3},{_rebaseCount},{_smoothedRebaseOffsetY:F3},{_distSinceLastRebase:F1}"
             );
             _fitLogWriter.Flush();
         }
@@ -1682,6 +1736,14 @@ public class ARNavigationManager_snap : MonoBehaviour
         _smoothedAnchorPositions.Clear();
         _routePlateauAltitudes.Clear();
         _characterVelocity = Vector3.zero;
+        _camGroundOffsetY = 0f;
+        _camGroundOffsetVelocity = 0f;
+        _rebaseCumulativeOffsetY = 0f;
+        _smoothedRebaseOffsetY   = 0f;
+        _rebaseOffsetVelocity    = 0f;
+        _hasRebaseOrigin         = false;
+        _distSinceLastRebase     = 0f;
+        _rebaseCount             = 0;
 
         // LineRendererをリセット
         if (_routeParticleSystem != null)
@@ -2871,30 +2933,40 @@ public class ARNavigationManager_snap : MonoBehaviour
         }
 
         // [B2] 横断中にユーザーがキャラクターより一定距離以上後ろなら一時停止（ヒステリシス付き）
+        // ユーザーがまだ停止線（_crossingStopProgress）を越えていない間はフライング発進防止の狭い閾値（2.5m / 1.5m）を適用し、
+        // 停止線を越えて実際に横断し始めた後はゆったりした閾値（5.0m / 3.0m）を適用する
         if (_crossingGraceActive)
         {
+            var livePtsGrace = GetLiveRoutePoints();
+            var (_, userProgGrace) = GetProjectedProgressOnRoute(livePtsGrace);
+            bool userHasStartedCrossing = userProgGrace > _crossingStopProgress;
+
+            float pauseThreshold  = userHasStartedCrossing ? CrossingLagPauseDistance  : CrossingEarlyStopDistance;
+            float resumeThreshold = userHasStartedCrossing ? CrossingLagResumeDistance : CrossingEarlyResumeDistance;
+
             float lagMeters = GetCharacterLeadMeters(); // プラス: キャラがユーザーより前
-            if (!_crossingLagPaused && lagMeters >= CrossingLagPauseDistance)
+            if (!_crossingLagPaused && lagMeters >= pauseThreshold)
             {
                 _crossingLagPaused     = true;
                 _crossingLagPauseStart = Time.time;
                 _characterVelocity     = Vector3.zero;
                 if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
                     _movingAnimator.SetBool("IsWalking", false);
-                Debug.Log($"[Crossing] 横断中にユーザーが遅れたため一時停止 (遅れ {lagMeters:F1}m >= {CrossingLagPauseDistance:F1}m)");
+                string modeLabel = userHasStartedCrossing ? "横断中遅れ" : "フライング発進防止(早期停止)";
+                Debug.Log($"[Crossing] {modeLabel}のため一時停止 (遅れ {lagMeters:F1}m >= {pauseThreshold:F1}m)");
             }
-            else if (_crossingLagPaused && lagMeters <= CrossingLagResumeDistance)
+            else if (_crossingLagPaused && lagMeters <= resumeThreshold)
             {
                 EndCrossingLagPause();
                 if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
                     _movingAnimator.SetBool("IsWalking", true);
-                Debug.Log($"[Crossing] ユーザーが追いついたため横断を再開 (遅れ {lagMeters:F1}m <= {CrossingLagResumeDistance:F1}m)");
+                Debug.Log($"[Crossing] ユーザーが追いついたため横断を再開 (遅れ {lagMeters:F1}m <= {resumeThreshold:F1}m)");
             }
 
             if (_crossingLagPaused)
             {
                 if (Time.frameCount % 20 == 0)
-                    SetStatusText($"✅ 横断中（一時停止）\n全体進行度: {_currentRouteProgress * 100f:F0}%\nユーザーの到着をお待ちください（遅れ: {lagMeters:F1}m）");
+                    SetStatusText($"✅ 横断中（一時停止）\n全体進行度: {_currentRouteProgress * 100f:F0}%\nユーザーの到着をお待ちください（遅れ: {lagMeters:F1}m / 再開: {resumeThreshold:F1}m）");
                 return;
             }
         }
@@ -3041,7 +3113,12 @@ public class ARNavigationManager_snap : MonoBehaviour
             }
 
             // --- 前方距離キープ（ユーザー接近時の加速機能） ---
-            if (!_isLeadBoosting && leadMeters < MinLeadDistance)
+            // ★横断中（_crossingGraceActive）は2倍速ブーストを無効化し、キャラクターが急加速して車道へ飛び出すのを防ぐ
+            if (_crossingGraceActive)
+            {
+                _isLeadBoosting = false;
+            }
+            else if (!_isLeadBoosting && leadMeters < MinLeadDistance)
             {
                 _isLeadBoosting = true;
                 Debug.Log($"[LeadKeep] ユーザー接近検知 (間隔 {leadMeters:F1}m < {MinLeadDistance:F1}m) → {LeadBoostMultiplier}倍速加速開始");
