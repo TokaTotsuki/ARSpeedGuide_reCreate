@@ -19,6 +19,12 @@ public class ARNavigationManager_snap : MonoBehaviour
     [Header("Route Visualization")]
     public GameObject AnchorPrefab; // 経路上のポイントを示すためのプレハブ
     public GameObject LineObject; // LineRendererを持つGameObject
+    [Tooltip("目的地（ゴール）に配置する巨大キャットタワー等のプレハブ")]
+    public GameObject DestinationPrefab;
+    [Tooltip("目的地オブジェクトのスケール倍率（例: 5.0で高さ約12.5mの巨大タワー）")]
+    public float DestinationScale = 5.0f;
+    [Tooltip("farClipPlaneより遠くにある時に、見かけの大きさを維持したまま手前（farClipPlaneの内側）に投影表示するか")]
+    public bool KeepDestinationVisibleBeyondFarClip = true;
 
     [Header("UI Elements")]
     public TMP_InputField DestinationInputField;
@@ -112,6 +118,8 @@ public class ARNavigationManager_snap : MonoBehaviour
     private NewPlace _foundPlace;
     private ARGeospatialAnchor _currentLocationAnchor; // 現在地を示すアンカーを保持する変数
     private GameObject _currentLocationCharacter; // 現在地に配置された初期キャラクターオブジェクト
+    private ARGeospatialAnchor _destinationAnchor; // 目的地を示すアンカー
+    private GameObject _destinationObject; // 目的地に配置されたオブジェクト（巨大キャットタワー等）
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
 
     [Header("Route Dot Settings")]
@@ -279,6 +287,9 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         // 局所的な地面推定に基づくY座標オフセットの更新 (Step 2)
         UpdateGroundOffset();
+
+        // 目的地オブジェクト（キャットタワー）の遠距離表示補正（farClipPlaneを維持したまま遠方も描画）
+        UpdateDestinationVisibility();
 
         // ルートアンカーがあれば、毎フレームLineRendererを更新
         UpdateRouteParticles();
@@ -1518,6 +1529,12 @@ public class ARNavigationManager_snap : MonoBehaviour
             _currentLocationCharacter = null;
         }
         _currentLocationAnchor = null;
+        if (_destinationObject != null)
+        {
+            Destroy(_destinationObject);
+            _destinationObject = null;
+        }
+        _destinationAnchor = null;
 
         // ── B: 既存アンカーを破棄し、ネイティブリソース解放のため待機 ──
         if (_routeAnchors != null && _routeAnchors.Count > 0)
@@ -1652,6 +1669,12 @@ public class ARNavigationManager_snap : MonoBehaviour
         }
 
         // 既存のアンカーをクリア
+        if (_destinationObject != null)
+        {
+            Destroy(_destinationObject);
+            _destinationObject = null;
+        }
+        _destinationAnchor = null;
         foreach (var anchor in _routeAnchors)
             Destroy(anchor.gameObject);
         _routeAnchors.Clear();
@@ -1673,8 +1696,9 @@ public class ARNavigationManager_snap : MonoBehaviour
         for (int i = 0; i < total; i++)
         {
             bool isCurrentLocation = (i == 0);
+            bool isDestination     = (i == total - 1);
             SetStatusText($"アンカーを配置中... ({i + 1}/{total})");
-            yield return StartCoroutine(ResolveAndAddAnchorSequential(routePath[i], isCurrentLocation));
+            yield return StartCoroutine(ResolveAndAddAnchorSequential(routePath[i], isCurrentLocation, isDestination));
         }
         // ────────────────────────────────────────────────────
 
@@ -1806,7 +1830,7 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// <summary>
     /// A案: 単一アンカーを順次解決して追加します。DrawRoute（順次版）から呼ばれます。
     /// </summary>
-    private IEnumerator ResolveAndAddAnchorSequential(LatLng point, bool isCurrentLocation)
+    private IEnumerator ResolveAndAddAnchorSequential(LatLng point, bool isCurrentLocation, bool isDestination = false)
     {
         Quaternion rotation = Quaternion.Euler(0f, 90f, 0f);
         var promise = AnchorManager.ResolveAnchorOnTerrainAsync(point.latitude, point.longitude, 0.2, rotation);
@@ -1841,6 +1865,21 @@ public class ARNavigationManager_snap : MonoBehaviour
                 Debug.Log($"[DrawRoute] 現在地キャラクター配置完了 Lat:{point.latitude:F6} Lng:{point.longitude:F6}");
             }
 
+            // 目的地（最後のポイント）に巨大キャットタワー等のプレハブを配置
+            if (isDestination && DestinationPrefab != null)
+            {
+                GameObject destObj = Instantiate(DestinationPrefab);
+                destObj.transform.SetParent(null, true);
+                destObj.transform.position   = result.Anchor.transform.position;
+                destObj.transform.rotation   = Quaternion.identity;
+                destObj.transform.localScale = Vector3.one * Mathf.Max(0.1f, DestinationScale);
+
+                _destinationAnchor = result.Anchor;
+                _destinationObject = destObj;
+
+                Debug.Log($"[DrawRoute] 目的地キャットタワー配置完了 Lat:{point.latitude:F6} Lng:{point.longitude:F6} Scale:{DestinationScale}");
+            }
+
             _routeAnchors.Add(result.Anchor);
             _smoothedAnchorPositions.Add(result.Anchor.transform.position);
             _routePlateauAltitudes.Add(point.altitude);
@@ -1848,6 +1887,64 @@ public class ARNavigationManager_snap : MonoBehaviour
         else
         {
             Debug.LogWarning($"[DrawRoute] アンカー解決失敗 点{_routeAnchors.Count} ({point.latitude:F6},{point.longitude:F6}) 状態:{result.TerrainAnchorState}");
+        }
+    }
+
+    /// <summary>
+    /// カメラの farClipPlane を維持したまま、farClipPlane より遠くにある目的地オブジェクト（キャットタワー）を
+    /// 視線上の farClipPlane 手前に縮尺補正して投影配置する。
+    /// カメラからの角度と画面上の見かけの大きさが実距離にある時と完全に一致するため、処理負荷を増やさず遠方表示が可能。
+    /// </summary>
+    private void UpdateDestinationVisibility()
+    {
+        if (_destinationObject == null || _destinationAnchor == null) return;
+
+        // 目的地の本来のワールド座標（平滑化済みアンカー＋PLATEAU/カメラ地面オフセット考慮）
+        Vector3 truePos = _destinationAnchor.transform.position;
+        if (_smoothedAnchorPositions != null && _smoothedAnchorPositions.Count > 0)
+        {
+            int lastIdx = _smoothedAnchorPositions.Count - 1;
+            truePos = _smoothedAnchorPositions[lastIdx];
+            truePos.y = GetBaseAnchorY(lastIdx, truePos.y);
+
+            // カメラからの水平距離に応じた局所地面オフセットをブレンド
+            if (Camera.main != null)
+            {
+                Vector2 camXZ  = new Vector2(Camera.main.transform.position.x, Camera.main.transform.position.z);
+                Vector2 destXZ = new Vector2(truePos.x, truePos.z);
+                float distXZ   = Vector2.Distance(camXZ, destXZ);
+                float weight   = Mathf.Clamp01(1.0f - (distXZ / GroundOffsetBlendDistance));
+                truePos.y += _camGroundOffsetY * weight;
+            }
+        }
+
+        float baseScale = Mathf.Max(0.1f, DestinationScale);
+        Camera cam = Camera.main;
+
+        if (cam == null || !KeepDestinationVisibleBeyondFarClip)
+        {
+            _destinationObject.transform.position   = truePos;
+            _destinationObject.transform.localScale = Vector3.one * baseScale;
+            return;
+        }
+
+        Vector3 camPos = cam.transform.position;
+        Vector3 toDest = truePos - camPos;
+        float dist     = toDest.magnitude;
+
+        // タワーの上端や奥側が farClipPlane に切られないよう、farClipPlane の 80% を最大配置距離とする
+        float maxRenderDist = Mathf.Max(5f, cam.farClipPlane * 0.80f);
+
+        if (dist > maxRenderDist)
+        {
+            float ratio = maxRenderDist / dist;
+            _destinationObject.transform.position   = camPos + toDest * ratio;
+            _destinationObject.transform.localScale = Vector3.one * (baseScale * ratio);
+        }
+        else
+        {
+            _destinationObject.transform.position   = truePos;
+            _destinationObject.transform.localScale = Vector3.one * baseScale;
         }
     }
 
