@@ -21,8 +21,8 @@ public class ARNavigationManager_snap : MonoBehaviour
     public GameObject LineObject; // LineRendererを持つGameObject
     [Tooltip("目的地（ゴール）に配置する巨大キャットタワー等のプレハブ")]
     public GameObject DestinationPrefab;
-    [Tooltip("目的地オブジェクトのスケール倍率（例: 5.0で高さ約12.5mの巨大タワー）")]
-    public float DestinationScale = 5.0f;
+    [Tooltip("目的地オブジェクトのスケール倍率（タワーPrefab原寸は高さ10m。1.0で高さ10m）")]
+    public float DestinationScale = 1.0f;
     [Tooltip("farClipPlaneより遠くにある時に、見かけの大きさを維持したまま手前（farClipPlaneの内側）に投影表示するか")]
     public bool KeepDestinationVisibleBeyondFarClip = true;
     [Tooltip("目的地オブジェクトの最低浮上オフセット（m）。地面（アスファルト）に埋もれるのを防ぐ")]
