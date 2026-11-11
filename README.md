@@ -1,5 +1,9 @@
 # ARSpeedGuide_reCreate
 
+[![Current Version](https://img.shields.io/badge/version-v0.5.0-blue.svg)](https://github.com/TokaTotsuki/ARSpeedGuide_reCreate)
+[![Unity](https://img.shields.io/badge/Unity-2022.3.62f2-black.svg)](https://unity.com/)
+[![ARCore](https://img.shields.io/badge/ARCore%20Extensions-1.51.0-green.svg)](https://developers.google.com/ar)
+
 卒業研究：**ARペースメーカー・ナビゲーション**（Android / ARCore Geospatial API）。
 指定した目的地までの歩行ルートをAR上に表示し、猫のキャラクターが指定した速度・到着時刻に合わせて先導（ペースメイク）して歩いてくれるアプリです。
 
@@ -88,6 +92,42 @@ Assets/
 ```powershell
 adb pull /sdcard/Download/ ./pulled_logs
 ```
+
+## バージョン履歴 (Changelog)
+
+Gitコミット履歴に基づく主要なバージョンおよび機能追加・改善の記録です。
+
+### v0.5.0 (2026-11) - 猫ナビゲーター & 巨大キャットタワー・視認性抜本改善
+- **キャラクター刷新**: ナビゲーターを 3D「猫」モデルに変更（`CatSetupUtility` で Rig / Animator / テクスチャ自動生成）
+- **キャラクター照明**: カメラ追従ディレクショナルライト（`CharacterLight`）および環境光底上げ（暗さ解消）
+- **目的地キャットタワー（原寸10m）**: 目的地のシンボルを10mの巨大キャットタワーに変更
+- **上空80mの光柱ビーコン**: `Custom/ARBeaconPillar` シェーダー（`ZTest Always` / 加算半透明）により、ビルやAR深度オクルージョンを貫通して空に光柱を表示
+- **遠方表示 & 地面潜り込み防止**: 400m先などの遠方でも視線上に引き寄せて投影、地面（アスファルト）下への埋没を防ぐ高さクランプを追加
+- **画面外方向ガイド**: カメラ画角外にある際、画面ステータスにリアルタイムで方向と角度差を表示（例: `🎯 目的地: 395m ➔ 右へ 42°`）
+- **検証デバッグ機能**: `DebugSpawnTowerInFront` トグルにより、カメラ前方25mにテスト用タワーを強制表示可能に
+- **テレメトリ追加**: 走行ログに `dest_dist_m`, `dest_yaw_diff`, `dest_in_view` カラムを追加
+
+### v0.4.0 (2026-10) - PLATEAU 標高補正 & 走行ログテレメトリ強化
+- **PLATEAU 相対標高補正**: ルート沿いの標高データとカメラ足元高さを統合し、高低差のある坂道での追従性を向上
+- **ARCore ドリフト防止（50m リベース & ベースY固定）**: 移動開始時のベースアンカーY固定および 50m 移動ごとの自動リベースにより、長距離歩行時の上下浮き沈みを抑制
+- **走行ログ自動保存**: 端末内部ストレージから Android `MediaStore.Downloads`（Downloadsフォルダ）へ移動完了時に自動コピー
+- **ミリ秒タイムスタンプ**: `fit_log` CSV に `HH:mm:ss.fff` の実時間タイムスタンプを追加
+
+### v0.3.0 (2026-08) - ペースメーカーUX・到着時刻逆算・道路横断制御
+- **到着時刻指定ナビ**: 到着希望時刻（時・分 Dropdown）から必要な歩行速度をリアルタイム逆算
+- **追い越し検知・ペース復帰**: ユーザーがキャラを追い越した際の一時的ブースト＆ワープ処理
+- **道路横断制御**: 横断歩道区間の検出、横断中の全体進捗表示、ユーザーが1m以上遅れた際の一時停止機能
+- **リルート安定化**: 経路逸脱時の自動再探索およびアンカー・キャラクターのクリーンアップ待機処理
+
+### v0.2.0 (2026-07) - PLATEAU 歩道スナップ & 経路描画刷新
+- **歩道データスナップ（`SidewalkSnapper_fromJSON`）**: Google Directions の道路中心線ルートを PLATEAU 歩道・横断歩道ネットワークへ吸着
+- **均等ドット経路描画**: `LineRenderer` を廃止し、視野角に依存しない `ParticleSystem` ビルボード均等ドットへ移行（テクスチャ歪み・起動時アーティファクト解消）
+- **EUN座標変換の安定化**: カメラ回転と `EunRotation` の合成による正確なワールド座標変換
+
+### v0.1.0 (2026-06) - ARCore Geospatial 基盤・初期プロトタイプ
+- **屋外AR基盤**: Google Cloud ARCore Geospatial API と Directions / Places API の連携
+- **ルートアンカー配置**: 経路上に `ARGeospatialAnchor` を配置し、キャラクターの移動・向き制御を実装
+- **APIキー管理**: `EditorPrefs` および Android 実機用 `PlayerPrefs` / Resources による API キー管理機能
 
 ## ライセンス・データ出典
 
