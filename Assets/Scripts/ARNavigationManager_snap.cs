@@ -25,6 +25,16 @@ public class ARNavigationManager_snap : MonoBehaviour
     public float DestinationScale = 5.0f;
     [Tooltip("farClipPlaneより遠くにある時に、見かけの大きさを維持したまま手前（farClipPlaneの内側）に投影表示するか")]
     public bool KeepDestinationVisibleBeyondFarClip = true;
+    [Tooltip("目的地オブジェクトの最低浮上オフセット（m）。地面（アスファルト）に埋もれるのを防ぐ")]
+    public float DestinationElevationOffset = 0.5f;
+
+    [Header("Destination Debug & Verification")]
+    [Tooltip("テスト用: カメラ前方（DebugTowerDistance m先）にテストタワーを強制表示して外観・光柱を確認する")]
+    public bool DebugSpawnTowerInFront = false;
+    [Tooltip("テスト用タワーをスポーンするカメラからの前方距離（m）")]
+    public float DebugTowerDistance = 25.0f;
+    [Tooltip("画面外ガイドをステータステキストに表示するか")]
+    public bool ShowDestinationGuidance = true;
 
     [Header("UI Elements")]
     public TMP_InputField DestinationInputField;
@@ -126,6 +136,10 @@ public class ARNavigationManager_snap : MonoBehaviour
     private GameObject _destinationObject; // 目的地に配置されたオブジェクト（巨大キャットタワー等）
     private LatLng _destinationLatLng; // 目的地の緯度・経度・PLATEAU標高（遠方でアンカー未解決時の計算用）
     private bool _hasDestinationLatLng = false;
+    private float _lastDestDist = -1f;
+    private float _lastDestYawDiff = 0f;
+    private bool  _lastDestInView = false;
+    private string _destGuideMessage = "";
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
 
     [Header("Route Dot Settings")]
@@ -213,6 +227,67 @@ public class ARNavigationManager_snap : MonoBehaviour
     private bool _hasLockedBaseWorldY      = false;
     private float _lockedBaseWorldY        = 0f;
 
+    // ─── キャラクター照明 ───────────────────────────────────────
+    [Header("Character Lighting")]
+    [Tooltip("ユーザー（カメラ）の背後から前方を照らすディレクショナルライトを自動生成する")]
+    public bool UseCharacterLight = true;
+    [Tooltip("ライトの強さ（明るすぎ・白飛びする場合は下げる）")]
+    public float CharacterLightIntensity = 1.3f;
+    [Tooltip("ライトの色")]
+    public Color CharacterLightColor = new Color(1f, 0.97f, 0.92f);
+    [Tooltip("ライトを斜め上から当てる角度（度）。0で真正面、大きいほど真上から")]
+    [Range(0f, 80f)] public float CharacterLightPitch = 30f;
+    [Tooltip("環境光（全体の底上げ）の明るさ。0で無効（シーン設定のまま）")]
+    [Range(0f, 1f)] public float CharacterAmbientLevel = 0.45f;
+
+    private Light _characterLight;
+
+    /// <summary>
+    /// ユーザーの背後から前方（カメラが向いている方角）へ向けて照らすライトを生成する。
+    /// 猫は進行方向へ歩いて背中を向けるため、カメラ側から当てると背中・側面が明るく見える。
+    /// </summary>
+    private void InitCharacterLight()
+    {
+        if (!UseCharacterLight) return;
+
+        var go = new GameObject("CharacterLight");
+        go.transform.SetParent(transform, false);
+        _characterLight = go.AddComponent<Light>();
+        _characterLight.type      = LightType.Directional;
+        _characterLight.color     = CharacterLightColor;
+        _characterLight.intensity = CharacterLightIntensity;
+        _characterLight.shadows   = LightShadows.None; // モバイル負荷軽減のため影なし
+
+        if (CharacterAmbientLevel > 0f)
+        {
+            RenderSettings.ambientMode  = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = Color.white * CharacterAmbientLevel;
+        }
+
+        UpdateCharacterLightRotation();
+        Debug.Log($"[Light] CharacterLight 生成: intensity={CharacterLightIntensity}, pitch={CharacterLightPitch}°, ambient={CharacterAmbientLevel}");
+    }
+
+    /// <summary>
+    /// ライトの向きをカメラのヨー（水平方向）に追従させる（ピッチ・ロールは無視して一定の角度で斜め上から当てる）。
+    /// </summary>
+    private void UpdateCharacterLightRotation()
+    {
+        if (_characterLight == null || Camera.main == null) return;
+
+        Vector3 fwd = Camera.main.transform.forward;
+        fwd.y = 0f;
+        if (fwd.sqrMagnitude < 0.0001f) return;
+
+        float yaw = Quaternion.LookRotation(fwd).eulerAngles.y;
+        _characterLight.transform.rotation = Quaternion.Euler(CharacterLightPitch, yaw, 0f);
+    }
+
+    private void LateUpdate()
+    {
+        UpdateCharacterLightRotation();
+    }
+
     private void Start()
     {
         // ボタンにクリックイベントを登録
@@ -249,6 +324,8 @@ public class ARNavigationManager_snap : MonoBehaviour
         // ParticleSystem によるルートドット表示の初期化
         InitRouteParticleSystem();
 
+        // キャラクター・キャットタワーを明るく照らすライトを生成
+        InitCharacterLight();
         // LineObject がシーンに残っている場合は非表示にする（不使用）
         if (LineObject != null)
         {
@@ -1139,7 +1216,13 @@ public class ARNavigationManager_snap : MonoBehaviour
             logStr = "\n⏸ ログ停止中";
         }
 
-        return vpsStr + heightStr + logStr;
+        string destStr = "";
+        if (ShowDestinationGuidance && !string.IsNullOrEmpty(_destGuideMessage))
+        {
+            destStr = $"\n{_destGuideMessage}";
+        }
+
+        return vpsStr + heightStr + destStr + logStr;
     }
 
     /// <summary>
@@ -1215,7 +1298,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             string name = $"fit_log_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv";
             _fitLogTempPath = System.IO.Path.Combine(dir, name);
             _fitLogWriter = new System.IO.StreamWriter(_fitLogTempPath, false, System.Text.Encoding.UTF8);
-            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range,char_height,char_foot_y,char_head_y,est_ground_y,ground_anchor_diff,char_pos_y,raw_anchor_y,ground_offset_y,char_blend_weight,plateau_alt,plateau_rel_y,rebase_count,rebase_offset_y,dist_since_rebase");
+            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range,char_height,char_foot_y,char_head_y,est_ground_y,ground_anchor_diff,char_pos_y,raw_anchor_y,ground_offset_y,char_blend_weight,plateau_alt,plateau_rel_y,rebase_count,rebase_offset_y,dist_since_rebase,dest_dist_m,dest_yaw_diff,dest_in_view");
             Debug.Log($"[Fitting] 走行ログ開始: {_fitLogTempPath}");
         }
         catch (System.Exception e)
@@ -1363,7 +1446,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         try
         {
             _fitLogWriter.WriteLine(
-                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2},{charHeight:F3},{charFootY:F3},{charHeadY:F3},{estimatedGroundY:F3},{groundAnchorDiff:F3},{charPosY:F3},{rawAnchorY:F3},{groundOffsetY:F3},{charBlendWeight:F3},{plateauAlt:F3},{plateauRelY:F3},{_rebaseCount},{_smoothedRebaseOffsetY:F3},{_distSinceLastRebase:F1}"
+                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2},{charHeight:F3},{charFootY:F3},{charHeadY:F3},{estimatedGroundY:F3},{groundAnchorDiff:F3},{charPosY:F3},{rawAnchorY:F3},{groundOffsetY:F3},{charBlendWeight:F3},{plateauAlt:F3},{plateauRelY:F3},{_rebaseCount},{_smoothedRebaseOffsetY:F3},{_distSinceLastRebase:F1},{_lastDestDist:F1},{_lastDestYawDiff:F1},{(_lastDestInView ? 1 : 0)}"
             );
             _fitLogWriter.Flush();
         }
@@ -1999,9 +2082,40 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// </summary>
     private void UpdateDestinationVisibility()
     {
+        Camera cam = Camera.main;
+
+        // ─── デバッグ前面スポーンモード ────────────────────────────
+        // Inspectorで DebugSpawnTowerInFront をONにすると、カメラの真正面（DebugTowerDistance m先）に
+        // テスト用キャットタワーを強制配置し、外観・光柱・ライティングの確認ができる
+        if (DebugSpawnTowerInFront && cam != null)
+        {
+            if (_destinationObject == null && DestinationPrefab != null)
+            {
+                _destinationObject = Instantiate(DestinationPrefab);
+                _destinationObject.name = "DestinationCatTower_Debug";
+            }
+            if (_destinationObject != null)
+            {
+                Vector3 fwdH = cam.transform.forward;
+                fwdH.y = 0f;
+                if (fwdH.sqrMagnitude < 0.001f) fwdH = Vector3.forward;
+                fwdH.Normalize();
+
+                Vector3 debugPos = cam.transform.position + fwdH * DebugTowerDistance;
+                debugPos.y = cam.transform.position.y - EyeHeightMeters + DestinationElevationOffset;
+
+                _destinationObject.transform.position   = debugPos;
+                _destinationObject.transform.localScale = Vector3.one * Mathf.Max(0.1f, DestinationScale);
+                _lastDestDist    = DebugTowerDistance;
+                _lastDestYawDiff = 0f;
+                _lastDestInView  = true;
+                _destGuideMessage = $"🎯 [デバッグ] タワー前方表示中 ({DebugTowerDistance:F0}m)";
+                return;
+            }
+        }
+
         if (_destinationObject == null) return;
 
-        Camera cam = Camera.main;
         Vector3 truePos = Vector3.zero;
         bool hasValidPos = false;
 
@@ -2026,7 +2140,6 @@ public class ARNavigationManager_snap : MonoBehaviour
             float dNorth = (float)((_destinationLatLng.latitude  - camPose.Latitude)  * 111320.0);
 
             // EUN座標系からUnityワールド座標への水平変換（カメラのYaw回転とHeadingから北方向ベクトルを算出）
-            // EarthManager.CameraGeospatialPose.EunRotation は East(+X), Up(+Y), North(+Z) 基準のカメラ回転
             Quaternion eunToWorld = cam.transform.rotation * Quaternion.Inverse(camPose.EunRotation);
             Vector3 horizontalOffset = eunToWorld * new Vector3(dEast, 0f, dNorth);
             horizontalOffset.y = 0f;
@@ -2048,6 +2161,9 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         if (!hasValidPos) return;
 
+        // 地面オフセットと浮上オフセット（アスファルト下への潜り込み防止）
+        truePos.y += DestinationElevationOffset;
+
         // カメラからの水平距離に応じた局所地面オフセットをブレンド
         if (cam != null)
         {
@@ -2064,6 +2180,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         {
             _destinationObject.transform.position   = truePos;
             _destinationObject.transform.localScale = Vector3.one * baseScale;
+            UpdateDestinationGuidanceTelemetry(cam, truePos, truePos);
             return;
         }
 
@@ -2071,27 +2188,84 @@ public class ARNavigationManager_snap : MonoBehaviour
         Vector3 toDest = truePos - camPos;
         float dist     = toDest.magnitude;
 
-        // ★重要: farClipPlane (50m) ギリギリの 40m に置くと、AROcclusionManager（環境深度）が手前の木や建物の奥と判定して消してしまうほか、
-        // 400m先では縮小率が 1/10 になり小さすぎて視認しづらくなる。
-        // そのため、15mより遠い場合は「視線上の12m先（オクルージョンに隠れにくい距離）」に引き寄せて投影し、
-        // さらに400m先でもランドマークとしてしっかり目視できるよう最小見かけスケール（実距離120m相当の大きさ）を保証する。
+        // ★15mより遠い場合は「視線上の12m先（オクルージョンに隠れにくい距離）」に引き寄せて投影
+        // さらに400m先でもランドマークとしてしっかり目視できるよう最小見かけスケール（実距離120m相当）を保証
         const float LandmarkProjectDist = 12.0f;
         float maxRenderDist = Mathf.Min(LandmarkProjectDist, cam.farClipPlane * 0.75f);
+
+        Vector3 renderPos;
+        Vector3 renderScale;
 
         if (dist > maxRenderDist)
         {
             float posRatio   = maxRenderDist / dist;
-            // 120m以上離れても見かけの大きさが豆粒にならないよう、スケール縮小率の下限を設ける
             float effectiveDistForScale = Mathf.Min(dist, 120.0f);
             float scaleRatio = maxRenderDist / effectiveDistForScale;
 
-            _destinationObject.transform.position   = camPos + toDest * posRatio;
-            _destinationObject.transform.localScale = Vector3.one * (baseScale * scaleRatio);
+            renderPos = camPos + toDest * posRatio;
+            // 投影先の高さが手前の足元地面より沈み込んでオクルージョン遮蔽されるのを防ぐ
+            float minGroundY = camPos.y - EyeHeightMeters + DestinationElevationOffset * 0.5f;
+            if (renderPos.y < minGroundY) renderPos.y = minGroundY;
+
+            renderScale = Vector3.one * (baseScale * scaleRatio);
         }
         else
         {
-            _destinationObject.transform.position   = truePos;
-            _destinationObject.transform.localScale = Vector3.one * baseScale;
+            renderPos   = truePos;
+            renderScale = Vector3.one * baseScale;
+        }
+
+        _destinationObject.transform.position   = renderPos;
+        _destinationObject.transform.localScale = renderScale;
+
+        // 画面外ガイドとテレメトリの更新
+        UpdateDestinationGuidanceTelemetry(cam, truePos, renderPos);
+    }
+
+    /// <summary>
+    /// 目的地までの距離・方位角度差・画面内外判定を計算し、画面ガイド文字列を生成する。
+    /// </summary>
+    private void UpdateDestinationGuidanceTelemetry(Camera cam, Vector3 truePos, Vector3 renderPos)
+    {
+        if (cam == null) return;
+
+        Vector3 camPos = cam.transform.position;
+        Vector3 toDest = truePos - camPos;
+        _lastDestDist  = toDest.magnitude;
+
+        // 水平Yaw差（-180° 〜 +180°）: 正なら右、負なら左
+        Vector3 camFwdH  = new Vector3(cam.transform.forward.x, 0f, cam.transform.forward.z);
+        Vector3 toDestH  = new Vector3(toDest.x, 0f, toDest.z);
+        if (camFwdH.sqrMagnitude > 0.001f && toDestH.sqrMagnitude > 0.001f)
+        {
+            _lastDestYawDiff = Vector3.SignedAngle(camFwdH, toDestH, Vector3.up);
+        }
+        else
+        {
+            _lastDestYawDiff = 0f;
+        }
+
+        // 描画位置のViewport座標を計算して画面内外を判定
+        Vector3 vp = cam.WorldToViewportPoint(renderPos);
+        _lastDestInView = (vp.z > 0f && vp.x >= 0.05f && vp.x <= 0.95f && vp.y >= 0.05f && vp.y <= 0.95f);
+
+        // ガイドメッセージ構築
+        float absAngle = Mathf.Abs(_lastDestYawDiff);
+        if (_lastDestInView)
+        {
+            _destGuideMessage = $"🎯 目的地: {_lastDestDist:F0}m (視界内)";
+        }
+        else if (absAngle > 135f)
+        {
+            _destGuideMessage = $"🎯 目的地: {_lastDestDist:F0}m 🔄 振り返ってください ({_lastDestYawDiff:F0}°)";
+        }
+        else if (_lastDestYawDiff > 0f)
+        {
+            _destGuideMessage = $"🎯 目的地: {_lastDestDist:F0}m ➔ 右へ {absAngle:F0}°";
+        }
+        else
+        {
+            _destGuideMessage = $"🎯 目的地: {_lastDestDist:F0}m ⬅ 左へ {absAngle:F0}°";
         }
     }
 

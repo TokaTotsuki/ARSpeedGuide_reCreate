@@ -173,6 +173,9 @@ public static class CatSetupUtility
         Material pinkMat  = CreateOrLoadMaterial($"{matDir}/CatTower_Pink.mat",  new Color(0.95f, 0.55f, 0.65f));
         Material woodMat  = CreateOrLoadMaterial($"{matDir}/CatTower_Wood.mat",  new Color(0.55f, 0.38f, 0.24f));
 
+        // ビーコン光柱用マテリアル（ZTest Alwaysで遮蔽物を貫通し、天に向かって光る）
+        Material beaconMat = CreateOrLoadBeaconMaterial($"{matDir}/CatTower_BeaconPillar.mat");
+
         GameObject root = new GameObject("CatTower");
 
         // 1. Base Platform (y: 0.0 -> 0.1m)
@@ -222,6 +225,20 @@ public static class CatSetupUtility
         CreatePart(PrimitiveType.Sphere, "PomPomBall", root.transform,
             new Vector3(-0.32f, 1.70f, 0f), new Vector3(0.18f, 0.18f, 0.18f), pinkMat);
 
+        // 9. Sky Beacon Pillar (天に向かって伸びる巨大光柱: 高さ60m, 直径0.5m)
+        // タワー頂上(y=2.3m)から上空60mまで伸び、ZTest Alwaysでビルや街並みに遮蔽されても透けて見える
+        float beaconHeight = 60f;
+        GameObject beacon = CreatePart(PrimitiveType.Cylinder, "SkyBeaconPillar", root.transform,
+            new Vector3(0f, 2.3f + beaconHeight * 0.5f, 0f),
+            new Vector3(0.45f, beaconHeight * 0.5f, 0.45f),
+            beaconMat);
+
+        // 10. Beacon Glowing Orb on top (タワー頂上の発光球体)
+        GameObject orb = CreatePart(PrimitiveType.Sphere, "BeaconOrb", root.transform,
+            new Vector3(0f, 2.35f, 0f),
+            new Vector3(0.6f, 0.6f, 0.6f),
+            beaconMat);
+
         // Save as Prefab
         string prefabPath = "Assets/Prefabs/CatTower.prefab";
         GameObject savedPrefab = PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
@@ -267,6 +284,30 @@ public static class CatSetupUtility
             mat.SetColor("_BaseColor", color);
         if (mat.HasProperty("_Glossiness"))
             mat.SetFloat("_Glossiness", 0.2f); // マットな布・麻縄風の質感にする
+        EditorUtility.SetDirty(mat);
+        return mat;
+    }
+
+    private static Material CreateOrLoadBeaconMaterial(string path)
+    {
+        Shader shader = Shader.Find("Custom/ARBeaconPillar");
+        if (shader == null)
+            shader = Shader.Find("Mobile/Particles/Additive") ?? Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Unlit/Color");
+
+        Material mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (mat == null)
+        {
+            mat = new Material(shader);
+            AssetDatabase.CreateAsset(mat, path);
+        }
+        else
+        {
+            mat.shader = shader;
+        }
+
+        mat.SetColor("_TintColor", new Color(0.2f, 0.85f, 1.0f, 0.85f));
+        mat.SetColor("_TopColor",  new Color(0.1f, 0.45f, 1.0f, 0.05f));
+        mat.renderQueue = 3500; // 最前面透明キュー
         EditorUtility.SetDirty(mat);
         return mat;
     }
