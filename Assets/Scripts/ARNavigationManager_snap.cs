@@ -209,6 +209,10 @@ public class ARNavigationManager_snap : MonoBehaviour
     private float _distSinceLastRebase     = 0f;
     private int _rebaseCount               = 0;
 
+    // 基準アンカーの初期Y座標ロック（後方へ離れたアンカーがARCore内部補正で勝手に沈下・上昇するのを防ぐ）
+    private bool _hasLockedBaseWorldY      = false;
+    private float _lockedBaseWorldY        = 0f;
+
     private void Start()
     {
         // ボタンにクリックイベントを登録
@@ -492,8 +496,27 @@ public class ARNavigationManager_snap : MonoBehaviour
     }
 
     /// <summary>
+    /// PLATEAU相対勾配の基準アンカー初期Y座標を取得（一度確定したらロックし、遠く離れた後のARCoreによる勝手なY変動を遮断する）
+    /// </summary>
+    private float GetLockedBaseWorldY(int baseIdx, float fallbackY)
+    {
+        if (_hasLockedBaseWorldY) return _lockedBaseWorldY;
+
+        if (_routeAnchors != null && baseIdx >= 0 && baseIdx < _routeAnchors.Count && _routeAnchors[baseIdx] != null)
+        {
+            float y = baseIdx < _smoothedAnchorPositions.Count
+                ? _smoothedAnchorPositions[baseIdx].y
+                : _routeAnchors[baseIdx].transform.position.y;
+            _lockedBaseWorldY   = y;
+            _hasLockedBaseWorldY = true;
+            return _lockedBaseWorldY;
+        }
+        return fallbackY;
+    }
+
+    /// <summary>
     /// インデックス i のアンカーについて、PLATEAU相対勾配＋50mごとのリベース補正を反映した基準Y座標を返す
-    /// （UsePlateauRelativeHeight が true かつ PLATEAU標高が有効な場合: 始点アンカーY + _smoothedRebaseOffsetY + (alt[i] - alt[0])）
+    /// （UsePlateauRelativeHeight が true かつ PLATEAU標高が有効な場合: ロック済み始点アンカーY + _smoothedRebaseOffsetY + (alt[i] - alt[0])）
     /// </summary>
     private float GetBaseAnchorY(int i, float fallbackY)
     {
@@ -511,11 +534,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         }
         if (baseIdx < 0) return fallbackY + _smoothedRebaseOffsetY;
 
-        float baseWorldY = baseIdx < _smoothedAnchorPositions.Count
-            ? _smoothedAnchorPositions[baseIdx].y
-            : (_routeAnchors != null && baseIdx < _routeAnchors.Count && _routeAnchors[baseIdx] != null
-                ? _routeAnchors[baseIdx].transform.position.y
-                : fallbackY);
+        float baseWorldY = GetLockedBaseWorldY(baseIdx, fallbackY);
 
         float relY = (float)(altI - _routePlateauAltitudes[baseIdx]);
         return baseWorldY + _smoothedRebaseOffsetY + relY;
@@ -572,7 +591,8 @@ public class ARNavigationManager_snap : MonoBehaviour
         var (plateauAlt, plateauRelY) = GetRoutePlateauHeight(userProgress);
         if (UsePlateauRelativeHeight && plateauAlt != 0f && _smoothedAnchorPositions.Count > 0)
         {
-            userGroundBaseY = _smoothedAnchorPositions[0].y + _smoothedRebaseOffsetY + plateauRelY;
+            float baseWorldY = GetLockedBaseWorldY(0, _smoothedAnchorPositions[0].y);
+            userGroundBaseY = baseWorldY + _smoothedRebaseOffsetY + plateauRelY;
         }
         else
         {
@@ -1747,6 +1767,8 @@ public class ARNavigationManager_snap : MonoBehaviour
         _hasRebaseOrigin         = false;
         _distSinceLastRebase     = 0f;
         _rebaseCount             = 0;
+        _hasLockedBaseWorldY     = false;
+        _lockedBaseWorldY       = 0f;
 
         // LineRendererをリセット
         if (_routeParticleSystem != null)
@@ -2016,7 +2038,8 @@ public class ARNavigationManager_snap : MonoBehaviour
                 && _smoothedAnchorPositions != null && _smoothedAnchorPositions.Count > 0)
             {
                 float relY = (float)(_destinationLatLng.altitude - _routePlateauAltitudes[0]);
-                destY = _smoothedAnchorPositions[0].y + _smoothedRebaseOffsetY + relY;
+                float baseWorldY = GetLockedBaseWorldY(0, _smoothedAnchorPositions[0].y);
+                destY = baseWorldY + _smoothedRebaseOffsetY + relY;
             }
 
             truePos = new Vector3(cam.transform.position.x + horizontalOffset.x, destY, cam.transform.position.z + horizontalOffset.z);
@@ -2779,6 +2802,30 @@ public class ARNavigationManager_snap : MonoBehaviour
         _isPaused = false; // 一時停止フラグをリセット
         _crossingLagPaused = false; // 横断中の一時停止フラグをリセット
         _pausedTimeSeconds = 0; // 累積停止時間をリセット
+
+        // ★移動開始ボタンを押した瞬間（0m地点）に初回リベースを実行し、
+        // ルート生成から移動開始までの間に生じた初期ズレ（ground_offset_y）を0秒目から即座に解消する
+        if (Camera.main != null && _smoothedAnchorPositions != null && _smoothedAnchorPositions.Count > 0)
+        {
+            Vector3 camP = Camera.main.transform.position;
+            float estGroundY = camP.y - EyeHeightMeters;
+            var (_, startUserProg) = GetProjectedProgressOnRoute(_smoothedAnchorPositions);
+            var (pAlt, pRelY) = GetRoutePlateauHeight(startUserProg);
+            float baseGroundY = (UsePlateauRelativeHeight && pAlt != 0f)
+                ? GetLockedBaseWorldY(0, _smoothedAnchorPositions[0].y) + pRelY
+                : GetRawRouteAnchorY(startUserProg);
+
+            _rebaseCumulativeOffsetY = estGroundY - baseGroundY;
+            _smoothedRebaseOffsetY   = _rebaseCumulativeOffsetY;
+            _rebaseOffsetVelocity    = 0f;
+            _camGroundOffsetY        = 0f;
+            _camGroundOffsetVelocity = 0f;
+            _lastRebaseCamXZ         = new Vector2(camP.x, camP.z);
+            _hasRebaseOrigin         = true;
+            _distSinceLastRebase     = 0f;
+            _rebaseCount             = 0;
+            Debug.Log($"[HeightRebase] 移動開始時の初回基準合わせ完了: 初期補正量 {_rebaseCumulativeOffsetY:+0.00;-0.00;0.00}m (ground_offset_y=0.00mからスタート)");
+        }
 
         // フィッティング品質監視の初期化
         _bestHorizontalAccuracy = float.MaxValue;
