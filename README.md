@@ -1,25 +1,25 @@
 # ARSpeedGuide_reCreate
 
-[![Current Version](https://img.shields.io/badge/version-v0.5.0-blue.svg)](https://github.com/TokaTotsuki/ARSpeedGuide_reCreate)
+[![Current Version](https://img.shields.io/badge/version-v0.6.0-blue.svg)](https://github.com/TokaTotsuki/ARSpeedGuide_reCreate)
 [![Unity](https://img.shields.io/badge/Unity-2022.3.62f2-black.svg)](https://unity.com/)
 [![ARCore](https://img.shields.io/badge/ARCore%20Extensions-1.51.0-green.svg)](https://developers.google.com/ar)
 
 卒業研究：**ARペースメーカー・ナビゲーション**（Android / ARCore Geospatial API）。
-指定した目的地までの歩行ルートをAR上に表示し、猫のキャラクターが指定した速度・到着時刻に合わせて先導（ペースメイク）して歩いてくれるアプリです。
+指定した目的地までの歩行ルートをAR上に表示し、UFOのキャラクターが指定した速度・到着時刻に合わせて先導（ペースメイク）して歩いてくれるアプリです。
 
 ## 主な機能
 
 - **Geospatial API による屋外AR（VPS）**: 経路上の各点を `ARGeospatialAnchor` / Terrain Anchor として配置
 - **経路探索**: Google Directions / Places API による徒歩ルート取得
 - **歩道スナップ**: PLATEAU 由来の歩道・横断歩道データ（JSON）へルートを吸着（`SidewalkSnapper_fromJSON`）
-- **ペースメーカーキャラクター（猫）**: 設定速度、または到着希望時刻から逆算した速度でルート上を歩行。追い越し・道路横断時の挙動にも対応
+- **ペースメーカーキャラクター（UFO）**: 設定速度、または到着希望時刻から逆算した速度でルート上を浮遊・スピンしながら先導。追い越し・道路横断時の挙動にも対応
 - **高さ補正**: PLATEAU の標高データ・カメラ足元高さ・ベースアンカーのY固定／リベースによる上下ズレ抑制
-- **目的地キャットタワー（高さ10m）**: 遠方でも見えるよう、視線上に投影して表示
+- **目的地ワープゲート（直径10m）**: 遠方でも見えるよう、視線上に投影して表示
   - 上空80mの**光柱ビーコン**（`ZTest Always`、遮蔽物越しでも視認可能）
   - 画面外のときは方向・距離をステータスに表示（例: `🎯 目的地: 395m ➔ 右へ 42°`）
 - **キャラクター照明**: カメラ追従ディレクショナルライト＋環境光の底上げで暗さを改善
 - **走行ログ（CSV）**: VPS精度、アンカーロスト率、高さ、リベース、目的地距離・方位差などを記録し、端末の Downloads へ保存
-- **デバッグ機能**: `DebugSpawnTowerInFront` でカメラ正面にテスト用タワーを強制表示
+- **デバッグ機能**: `DebugSpawnTowerInFront` でカメラ正面にテスト用ランドマークを強制表示
 
 ## 動作環境
 
@@ -96,6 +96,13 @@ adb pull /sdcard/Download/ ./pulled_logs
 ## バージョン履歴 (Changelog)
 
 Gitコミット履歴に基づく主要なバージョンおよび機能追加・改善の記録です。
+
+### v0.6.0 (2026-11) - UFOガイドキャラクター & ワープゲートランドマーク
+- **キャラクター刷新**: ガイドキャラクターを浮遊・スピン・パルス発光する「UFO (`UFO_Guide.prefab`)」に変更（`UFOFloatController`）
+- **目的地ランドマーク刷新**: 目的地シンボルを三重回転リング＋渦巻きポータルの「ワープゲート (`WarpGate.prefab`)」に変更（`WarpGateController`）
+- **ポータルShader実装**: `ARSpeedGuide/WarpGate.shader`（URP / Built-in RP両対応の渦巻きポータルエフェクト）
+- **既存視認性機能の統合**: ワープゲート上空にも80m光柱ビーコン（`ZTest Always`）を併装し、遠方視認性を維持
+- **セットアップユーティリティ**: ワンクリックで環境構築・外部FBX取り込みが可能な `UFOWarpGateSetupUtility` を追加
 
 ### v0.5.0 (2026-11) - 猫ナビゲーター & 巨大キャットタワー・視認性抜本改善
 - **キャラクター刷新**: ナビゲーターを 3D「猫」モデルに変更（`CatSetupUtility` で Rig / Animator / テクスチャ自動生成）

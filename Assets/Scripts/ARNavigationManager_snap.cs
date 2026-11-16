@@ -3085,7 +3085,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             }
             else
             {
-                Debug.LogWarning("[Movement] Animator not found on moving prefab");
+                Debug.Log("[Movement] Animator not used on moving prefab (using script animation such as UFOFloatController)");
             }
             
             // 元の現在地キャラクターを非表示（分身を防ぐ）
@@ -3467,7 +3467,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             CloseFitLog(); // フィッティングログ終了
             
             // アニメーション停止
-            if (_movingAnimator != null)
+            if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
             {
                 _movingAnimator.SetBool("IsWalking", false);
             }
