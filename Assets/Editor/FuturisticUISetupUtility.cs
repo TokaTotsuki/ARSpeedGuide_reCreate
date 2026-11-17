@@ -9,6 +9,25 @@ using UnityEngine.UI;
 
 public static class FuturisticUISetupUtility
 {
+    // ─── ユーザー調整済みの初期レイアウト定数 ───────────────────────────
+    public static readonly Vector2 PosRouteInfoText = new Vector2(-420f, -295f);
+    public static readonly Vector2 SizeRouteInfoText = new Vector2(770f, 300f);
+
+    public static readonly Vector2 PosStatusText    = new Vector2(-420f, -655f);
+    public static readonly Vector2 SizeStatusText   = new Vector2(770f, 400f);
+
+    public static readonly Vector2 PosModePicker    = new Vector2(210f, -75f);
+    public static readonly Vector2 SizeModePicker   = new Vector2(350f, 96f);
+
+    public static readonly Vector2 PosSpeedPicker   = new Vector2(160f, 220f);
+    public static readonly Vector2 SizeSpeedPicker  = new Vector2(250f, 96f);
+
+    public static readonly Vector2 PosHourPicker    = new Vector2(90f, 330f);
+    public static readonly Vector2 SizeHourPicker   = new Vector2(120f, 96f);
+
+    public static readonly Vector2 PosMinutePicker  = new Vector2(230f, 330f);
+    public static readonly Vector2 SizeMinutePicker = new Vector2(120f, 96f);
+
     [MenuItem("Tools/Apply Futuristic UI to Scene")]
     public static void ApplyToScene()
     {
@@ -53,38 +72,74 @@ public static class FuturisticUISetupUtility
         // 3. 全UIスタイリング（ボタン、HUDカード、入力欄）の適用
         styler.ApplyAllStyles();
 
-        // 4. ロールピッカー（モード選択、速度、到着時・分）の永続GameObject生成 & シーン保存
+        // 4. HUDカード（RouteInfoText, StatusText）の初期位置・サイズを設定
+        if (navManager.RouteInfoText != null)
+        {
+            var rt = navManager.RouteInfoText.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(1f, 1f);
+            rt.anchorMax = new Vector2(1f, 1f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = PosRouteInfoText;
+            rt.sizeDelta = SizeRouteInfoText;
+            EditorUtility.SetDirty(navManager.RouteInfoText.gameObject);
+        }
+
+        if (navManager.StatusText != null)
+        {
+            var rt = navManager.StatusText.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(1f, 1f);
+            rt.anchorMax = new Vector2(1f, 1f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = PosStatusText;
+            rt.sizeDelta = SizeStatusText;
+            EditorUtility.SetDirty(navManager.StatusText.gameObject);
+        }
+
+        // 5. ロールピッカー（モード選択、速度、到着時・分）の永続GameObject生成 & 初期位置設定
         if (navManager.ModeDropdown != null)
         {
-            styler.modePicker = SetupPersistentPicker(canvas.transform, navManager.ModeDropdown, "案内モード", "ModeRollPicker", jpFont);
+            styler.modePicker = SetupPersistentPicker(canvas.transform, navManager.ModeDropdown, "案内モード", "ModeRollPicker", jpFont,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), PosModePicker, SizeModePicker);
         }
 
         if (navManager.SpeedDropdown != null)
         {
-            styler.speedPicker = SetupPersistentPicker(canvas.transform, navManager.SpeedDropdown, "設定速度", "SpeedRollPicker", jpFont);
+            styler.speedPicker = SetupPersistentPicker(canvas.transform, navManager.SpeedDropdown, "設定速度", "SpeedRollPicker", jpFont,
+                new Vector2(0f, 0f), new Vector2(0f, 0f), PosSpeedPicker, SizeSpeedPicker);
         }
 
         if (navManager.ArrivalHourDropdown != null)
         {
-            styler.arrivalHourPicker = SetupPersistentPicker(canvas.transform, navManager.ArrivalHourDropdown, "到着 (時)", "HourRollPicker", jpFont);
+            styler.arrivalHourPicker = SetupPersistentPicker(canvas.transform, navManager.ArrivalHourDropdown, "到着 (時)", "HourRollPicker", jpFont,
+                new Vector2(0f, 0f), new Vector2(0f, 0f), PosHourPicker, SizeHourPicker);
         }
 
         if (navManager.ArrivalMinuteDropdown != null)
         {
-            styler.arrivalMinutePicker = SetupPersistentPicker(canvas.transform, navManager.ArrivalMinuteDropdown, "到着 (分)", "MinuteRollPicker", jpFont);
+            styler.arrivalMinutePicker = SetupPersistentPicker(canvas.transform, navManager.ArrivalMinuteDropdown, "到着 (分)", "MinuteRollPicker", jpFont,
+                new Vector2(0f, 0f), new Vector2(0f, 0f), PosMinutePicker, SizeMinutePicker);
         }
 
-        // モード連動の初期反映（現在のModeDropdownの値に基づく）
+        // 6. モード連動の初期反映（現在のModeDropdownの値に基づく）
         styler.OnModeChanged(navManager.ModeDropdown != null ? navManager.ModeDropdown.value : 0);
 
         EditorUtility.SetDirty(styler);
         EditorUtility.SetDirty(canvas.gameObject);
         EditorSceneManager.MarkSceneDirty(canvas.gameObject.scene);
 
-        Debug.Log("[FuturisticUI] 近未来系UI（ドラム式ロールピッカー、ボタンFX、HUDカード、モード連動）の適用 & シーン永続化が完了しました！");
+        Debug.Log("[FuturisticUI] 近未来系UI（ドラム式ロールピッカー、ボタンFX、HUDカード、モード連動）の適用 & シーン初期位置反映が完了しました！");
     }
 
-    private static RollPickerUI SetupPersistentPicker(Transform parent, TMP_Dropdown srcDropdown, string label, string goName, TMP_FontAsset font)
+    private static RollPickerUI SetupPersistentPicker(
+        Transform parent,
+        TMP_Dropdown srcDropdown,
+        string label,
+        string goName,
+        TMP_FontAsset font,
+        Vector2 anchorMin,
+        Vector2 anchorMax,
+        Vector2 anchoredPosition,
+        Vector2 sizeDelta)
     {
         Transform existing = parent.Find(goName);
         GameObject pickerGo;
@@ -99,14 +154,13 @@ public static class FuturisticUISetupUtility
             pickerGo = existing.gameObject;
         }
 
-        // RectTransformの位置・サイズを元のドロップダウンと一致させる
-        RectTransform srcRt = srcDropdown.GetComponent<RectTransform>();
+        // RectTransformの位置・サイズを初期位置定数に設定
         RectTransform dstRt = pickerGo.GetComponent<RectTransform>();
-        dstRt.anchorMin = srcRt.anchorMin;
-        dstRt.anchorMax = srcRt.anchorMax;
-        dstRt.pivot = srcRt.pivot;
-        dstRt.anchoredPosition = srcRt.anchoredPosition;
-        dstRt.sizeDelta = new Vector2(srcRt.sizeDelta.x, 96f);
+        dstRt.anchorMin = anchorMin;
+        dstRt.anchorMax = anchorMax;
+        dstRt.pivot = new Vector2(0.5f, 0.5f);
+        dstRt.anchoredPosition = anchoredPosition;
+        dstRt.sizeDelta = sizeDelta;
 
         // 元のドロップダウン本体は非表示 & クリックブロック無効化
         var cg = srcDropdown.GetComponent<CanvasGroup>();
