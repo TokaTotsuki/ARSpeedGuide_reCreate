@@ -33,8 +33,8 @@ public class ARNavigationManager_snap : MonoBehaviour
     public bool DebugSpawnTowerInFront = false;
     [Tooltip("テスト用タワーをスポーンするカメラからの前方距離（m）")]
     public float DebugTowerDistance = 25.0f;
-    [Tooltip("画面外ガイドをステータステキストに表示するか")]
-    public bool ShowDestinationGuidance = true;
+    // [Tooltip("画面外ガイドをステータステキストに表示するか（※現在無効化中）")]
+    // public bool ShowDestinationGuidance = false;
 
     [Header("UI Elements")]
     public TMP_InputField DestinationInputField;
@@ -136,10 +136,11 @@ public class ARNavigationManager_snap : MonoBehaviour
     private GameObject _destinationObject; // 目的地に配置されたオブジェクト（巨大キャットタワー等）
     private LatLng _destinationLatLng; // 目的地の緯度・経度・PLATEAU標高（遠方でアンカー未解決時の計算用）
     private bool _hasDestinationLatLng = false;
-    private float _lastDestDist = -1f;
-    private float _lastDestYawDiff = 0f;
-    private bool  _lastDestInView = false;
-    private string _destGuideMessage = "";
+    // 画面外ガイド・テレメトリ変数（無効化中）
+    // private float _lastDestDist = -1f;
+    // private float _lastDestYawDiff = 0f;
+    // private bool  _lastDestInView = false;
+    // private string _destGuideMessage = "";
     private List<ARGeospatialAnchor> _routeAnchors = new List<ARGeospatialAnchor>(); // 生成したアンカーを保持するリスト
 
     [Header("Route Dot Settings")]
@@ -336,6 +337,28 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         // AR Occlusion Managerの診断
         CheckOcclusionManager();
+
+        // 近未来系HUDスタイラーの初期化（未アタッチならCanvasに自動追加）
+        InitFuturisticHUD();
+    }
+
+    /// <summary>
+    /// 近未来系HUDスタイラーを初期化し、ボタンFX・ロールピッカー・HUDカードを適用する
+    /// </summary>
+    private void InitFuturisticHUD()
+    {
+        var styler = FindObjectOfType<ARSpeedGuide.UI.FuturisticHUDStyler>();
+        if (styler == null)
+        {
+            Canvas canvas = FindObjectOfType<Canvas>();
+            if (canvas != null)
+            {
+                styler = canvas.gameObject.AddComponent<ARSpeedGuide.UI.FuturisticHUDStyler>();
+                styler.targetCanvas = canvas;
+                styler.navManager = this;
+                Debug.Log("[UI] FuturisticHUDStyler を Canvas に自動追加・初期化しました");
+            }
+        }
     }
 
     private void OnDestroy()
@@ -1216,13 +1239,15 @@ public class ARNavigationManager_snap : MonoBehaviour
             logStr = "\n⏸ ログ停止中";
         }
 
+        /* 画面外ガイド文字列の連結（無効化中）
         string destStr = "";
         if (ShowDestinationGuidance && !string.IsNullOrEmpty(_destGuideMessage))
         {
             destStr = $"\n{_destGuideMessage}";
         }
-
         return vpsStr + heightStr + destStr + logStr;
+        */
+        return vpsStr + heightStr + logStr;
     }
 
     /// <summary>
@@ -1298,7 +1323,8 @@ public class ARNavigationManager_snap : MonoBehaviour
             string name = $"fit_log_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv";
             _fitLogTempPath = System.IO.Path.Combine(dir, name);
             _fitLogWriter = new System.IO.StreamWriter(_fitLogTempPath, false, System.Text.Encoding.UTF8);
-            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range,char_height,char_foot_y,char_head_y,est_ground_y,ground_anchor_diff,char_pos_y,raw_anchor_y,ground_offset_y,char_blend_weight,plateau_alt,plateau_rel_y,rebase_count,rebase_offset_y,dist_since_rebase,dest_dist_m,dest_yaw_diff,dest_in_view");
+            // ログヘッダー（dest_dist_m, dest_yaw_diff, dest_in_view は無効化）
+            _fitLogWriter.WriteLine("timestamp,time_s,progress_pct,hAcc_m,yAcc_deg,anchors_total,anchors_lost,lost_rate,cam_y,nearest_anchor_y,height_diff,anchor_y_range,char_height,char_foot_y,char_head_y,est_ground_y,ground_anchor_diff,char_pos_y,raw_anchor_y,ground_offset_y,char_blend_weight,plateau_alt,plateau_rel_y,rebase_count,rebase_offset_y,dist_since_rebase");
             Debug.Log($"[Fitting] 走行ログ開始: {_fitLogTempPath}");
         }
         catch (System.Exception e)
@@ -1446,7 +1472,8 @@ public class ARNavigationManager_snap : MonoBehaviour
         try
         {
             _fitLogWriter.WriteLine(
-                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2},{charHeight:F3},{charFootY:F3},{charHeadY:F3},{estimatedGroundY:F3},{groundAnchorDiff:F3},{charPosY:F3},{rawAnchorY:F3},{groundOffsetY:F3},{charBlendWeight:F3},{plateauAlt:F3},{plateauRelY:F3},{_rebaseCount},{_smoothedRebaseOffsetY:F3},{_distSinceLastRebase:F1},{_lastDestDist:F1},{_lastDestYawDiff:F1},{(_lastDestInView ? 1 : 0)}"
+                $"{nowStr},{elapsed:F1},{progPct:F1},{hAcc:F2},{yAcc:F1},{total},{lost},{lostRate:F3},{hDiag.camY:F2},{hDiag.nearestAnchorY:F2},{hDiag.diffY:F2},{hDiag.rangeY:F2},{charHeight:F3},{charFootY:F3},{charHeadY:F3},{estimatedGroundY:F3},{groundAnchorDiff:F3},{charPosY:F3},{rawAnchorY:F3},{groundOffsetY:F3},{charBlendWeight:F3},{plateauAlt:F3},{plateauRelY:F3},{_rebaseCount},{_smoothedRebaseOffsetY:F3},{_distSinceLastRebase:F1}"
+                // + $",{_lastDestDist:F1},{_lastDestYawDiff:F1},{(_lastDestInView ? 1 : 0)}"
             );
             _fitLogWriter.Flush();
         }
@@ -2106,10 +2133,10 @@ public class ARNavigationManager_snap : MonoBehaviour
 
                 _destinationObject.transform.position   = debugPos;
                 _destinationObject.transform.localScale = Vector3.one * Mathf.Max(0.1f, DestinationScale);
-                _lastDestDist    = DebugTowerDistance;
-                _lastDestYawDiff = 0f;
-                _lastDestInView  = true;
-                _destGuideMessage = $"🎯 [デバッグ] タワー前方表示中 ({DebugTowerDistance:F0}m)";
+                // _lastDestDist    = DebugTowerDistance;
+                // _lastDestYawDiff = 0f;
+                // _lastDestInView  = true;
+                // _destGuideMessage = $"🎯 [デバッグ] タワー前方表示中 ({DebugTowerDistance:F0}m)";
                 return;
             }
         }
@@ -2180,7 +2207,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         {
             _destinationObject.transform.position   = truePos;
             _destinationObject.transform.localScale = Vector3.one * baseScale;
-            UpdateDestinationGuidanceTelemetry(cam, truePos, truePos);
+            // UpdateDestinationGuidanceTelemetry(cam, truePos, truePos);
             return;
         }
 
@@ -2218,56 +2245,39 @@ public class ARNavigationManager_snap : MonoBehaviour
         _destinationObject.transform.position   = renderPos;
         _destinationObject.transform.localScale = renderScale;
 
-        // 画面外ガイドとテレメトリの更新
-        UpdateDestinationGuidanceTelemetry(cam, truePos, renderPos);
+        // 画面外ガイドとテレメトリの更新（※無効化中）
+        // UpdateDestinationGuidanceTelemetry(cam, truePos, renderPos);
     }
 
-    /// <summary>
-    /// 目的地までの距離・方位角度差・画面内外判定を計算し、画面ガイド文字列を生成する。
-    /// </summary>
+    /* ─── 画面外ガイド・テレメトリ計算（※現在無効化中） ───
     private void UpdateDestinationGuidanceTelemetry(Camera cam, Vector3 truePos, Vector3 renderPos)
     {
         if (cam == null) return;
-
         Vector3 camPos = cam.transform.position;
         Vector3 toDest = truePos - camPos;
         _lastDestDist  = toDest.magnitude;
 
-        // 水平Yaw差（-180° 〜 +180°）: 正なら右、負なら左
         Vector3 camFwdH  = new Vector3(cam.transform.forward.x, 0f, cam.transform.forward.z);
         Vector3 toDestH  = new Vector3(toDest.x, 0f, toDest.z);
         if (camFwdH.sqrMagnitude > 0.001f && toDestH.sqrMagnitude > 0.001f)
-        {
             _lastDestYawDiff = Vector3.SignedAngle(camFwdH, toDestH, Vector3.up);
-        }
         else
-        {
             _lastDestYawDiff = 0f;
-        }
 
-        // 描画位置のViewport座標を計算して画面内外を判定
         Vector3 vp = cam.WorldToViewportPoint(renderPos);
         _lastDestInView = (vp.z > 0f && vp.x >= 0.05f && vp.x <= 0.95f && vp.y >= 0.05f && vp.y <= 0.95f);
 
-        // ガイドメッセージ構築
         float absAngle = Mathf.Abs(_lastDestYawDiff);
         if (_lastDestInView)
-        {
             _destGuideMessage = $"🎯 目的地: {_lastDestDist:F0}m (視界内)";
-        }
         else if (absAngle > 135f)
-        {
             _destGuideMessage = $"🎯 目的地: {_lastDestDist:F0}m 🔄 振り返ってください ({_lastDestYawDiff:F0}°)";
-        }
         else if (_lastDestYawDiff > 0f)
-        {
             _destGuideMessage = $"🎯 目的地: {_lastDestDist:F0}m ➔ 右へ {absAngle:F0}°";
-        }
         else
-        {
             _destGuideMessage = $"🎯 目的地: {_lastDestDist:F0}m ⬅ 左へ {absAngle:F0}°";
-        }
     }
+    */
 
     /// <summary>
     /// LineRendererの頂点位置をアンカーの位置に合わせて更新します（毎フレーム）。

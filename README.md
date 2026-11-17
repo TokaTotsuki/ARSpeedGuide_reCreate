@@ -1,6 +1,6 @@
 # ARSpeedGuide_reCreate
 
-[![Current Version](https://img.shields.io/badge/version-v0.6.0-blue.svg)](https://github.com/TokaTotsuki/ARSpeedGuide_reCreate)
+[![Current Version](https://img.shields.io/badge/version-v0.7.0-blue.svg)](https://github.com/TokaTotsuki/ARSpeedGuide_reCreate)
 [![Unity](https://img.shields.io/badge/Unity-2022.3.62f2-black.svg)](https://unity.com/)
 [![ARCore](https://img.shields.io/badge/ARCore%20Extensions-1.51.0-green.svg)](https://developers.google.com/ar)
 
@@ -96,6 +96,13 @@ adb pull /sdcard/Download/ ./pulled_logs
 ## バージョン履歴 (Changelog)
 
 Gitコミット履歴に基づく主要なバージョンおよび機能追加・改善の記録です。
+
+### v0.7.0 (2026-11) - 近未来系UI（サイバー・ミニマルHUD）＆ ロールピッカー刷新
+- **ロール式ピッカー**: 速度・到着時刻ドロップダウンを指で上下に回すドラム式ホイール（`RollPickerUI`）に刷新。既存の `TMP_Dropdown` ロジックと完全連動
+- **リッチボタン**: 角丸シアン枠線＋半透明背景、押下時の微細スケール（0.95倍）＆発光マイクロインタラクション（`FuturisticButtonFX`）
+- **HUDカード**: テキスト情報（`RouteInfoText`, `StatusText`）にシアンアクセントバー付き半透明ダークカードを付与し、屋外ARでの可読性を大幅向上
+- **モード連動**: 道案内／時間厳守のモード切替に応じて、有効なピッカーをシアンで強調・無効側を自動減光
+- **画面外ガイド＆ログ数値の無効化**: 画面上の目的地方向ガイド（矢印・角度）およびCSVログ記録（`dest_dist_m`, `dest_yaw_diff`, `dest_in_view`）をコメントアウト
 
 ### v0.6.0 (2026-11) - UFOガイドキャラクター & ワープゲートランドマーク
 - **キャラクター刷新**: ガイドキャラクターを浮遊・スピン・パルス発光する「UFO (`UFO_Guide.prefab`)」に変更（`UFOFloatController`）
