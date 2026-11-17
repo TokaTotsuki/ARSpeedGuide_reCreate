@@ -157,25 +157,42 @@ namespace ARSpeedGuide.UI
             // テキスト自体のフォントカラー
             text.color = FuturisticUITheme.TextWhite;
 
-            // 親または自身にHUDカード用パネルがなければ背景を付与
-            Transform parent = text.transform;
-            Image bg = parent.GetComponent<Image>();
-            if (bg == null)
+            // 子オブジェクトとして背景パネル（HudCardBg）を生成（TMP_Text とのコンポーネント競合を回避）
+            Transform bgTr = text.transform.Find("HudCardBg");
+            GameObject bgGo;
+            if (bgTr == null)
             {
-                bg = text.gameObject.AddComponent<Image>();
+                bgGo = new GameObject("HudCardBg", typeof(RectTransform), typeof(Image));
+                bgGo.transform.SetParent(text.transform, false);
+                bgGo.transform.SetAsFirstSibling(); // 最背面に配置
+            }
+            else
+            {
+                bgGo = bgTr.gameObject;
             }
 
-            bg.sprite = FuturisticUITheme.GetHudCardSprite();
-            bg.type = Image.Type.Sliced;
-            bg.color = Color.white;
-            bg.raycastTarget = false;
+            var bgRt = bgGo.GetComponent<RectTransform>();
+            bgRt.anchorMin = Vector2.zero;
+            bgRt.anchorMax = Vector2.one;
+            bgRt.offsetMin = Vector2.zero;
+            bgRt.offsetMax = Vector2.zero;
+            bgRt.anchoredPosition = Vector2.zero;
+
+            var bg = bgGo.GetComponent<Image>();
+            if (bg != null)
+            {
+                bg.sprite = FuturisticUITheme.GetHudCardSprite();
+                bg.type = Image.Type.Sliced;
+                bg.color = Color.white;
+                bg.raycastTarget = false;
+            }
 
             // 左端のシアンアクセントバーを生成
-            Transform barTr = text.transform.Find("HudAccentBar");
+            Transform barTr = bgGo.transform.Find("HudAccentBar");
             if (barTr == null)
             {
                 var barGo = new GameObject("HudAccentBar", typeof(RectTransform), typeof(Image));
-                barGo.transform.SetParent(text.transform, false);
+                barGo.transform.SetParent(bgGo.transform, false);
                 var barRt = barGo.GetComponent<RectTransform>();
                 barRt.anchorMin = new Vector2(0f, 0.08f);
                 barRt.anchorMax = new Vector2(0f, 0.92f);
