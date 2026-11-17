@@ -34,6 +34,7 @@ public static class FuturisticUISetupUtility
         }
 
         // 1. エディタ上でドロップダウンのデフォルト選択肢を事前設定（シーン保存用）
+        PopulateDropdownDefaults(navManager.ModeDropdown, new List<string> { "道案内モード", "時間厳守モード" }, 0);
         PopulateDropdownDefaults(navManager.SpeedDropdown, GetSpeedDefaultOptions(), 4); // 1.2 m/s デフォルト
         PopulateDropdownDefaults(navManager.ArrivalHourDropdown, GetHourDefaultOptions(), 12); // 12時
         PopulateDropdownDefaults(navManager.ArrivalMinuteDropdown, GetMinuteDefaultOptions(), 0); // 00分
@@ -52,7 +53,12 @@ public static class FuturisticUISetupUtility
         // 3. 全UIスタイリング（ボタン、HUDカード、入力欄）の適用
         styler.ApplyAllStyles();
 
-        // 4. ロールピッカーの永続GameObject生成 & シーン保存
+        // 4. ロールピッカー（モード選択、速度、到着時・分）の永続GameObject生成 & シーン保存
+        if (navManager.ModeDropdown != null)
+        {
+            styler.modePicker = SetupPersistentPicker(canvas.transform, navManager.ModeDropdown, "案内モード", "ModeRollPicker", jpFont);
+        }
+
         if (navManager.SpeedDropdown != null)
         {
             styler.speedPicker = SetupPersistentPicker(canvas.transform, navManager.SpeedDropdown, "設定速度", "SpeedRollPicker", jpFont);
@@ -68,10 +74,8 @@ public static class FuturisticUISetupUtility
             styler.arrivalMinutePicker = SetupPersistentPicker(canvas.transform, navManager.ArrivalMinuteDropdown, "到着 (分)", "MinuteRollPicker", jpFont);
         }
 
-        // モード連動の初期反映（道案内モード）
-        if (styler.speedPicker != null) styler.speedPicker.SetHighlightState(true);
-        if (styler.arrivalHourPicker != null) styler.arrivalHourPicker.SetHighlightState(false);
-        if (styler.arrivalMinutePicker != null) styler.arrivalMinutePicker.SetHighlightState(false);
+        // モード連動の初期反映（現在のModeDropdownの値に基づく）
+        styler.OnModeChanged(navManager.ModeDropdown != null ? navManager.ModeDropdown.value : 0);
 
         EditorUtility.SetDirty(styler);
         EditorUtility.SetDirty(canvas.gameObject);

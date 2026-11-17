@@ -2784,6 +2784,11 @@ public class ARNavigationManager_snap : MonoBehaviour
         }
     }
     
+    private readonly Color _guideRouteColor = new Color(0.4f, 0.7f, 1f, 0.85f); // 道案内モード（シアン）
+    private readonly Color _onTimeRouteColor = new Color(1.0f, 0.55f, 0.05f, 0.90f); // 時間厳守モード（オレンジ）
+    private readonly Color _guideCrossingColor = new Color(1f, 0.5f, 0.1f, 0.9f); // 横断区間（オレンジ）
+    private readonly Color _onTimeCrossingColor = new Color(1f, 0.88f, 0.20f, 0.95f); // 時間厳守時横断区間（ゴールドイエロー）
+
     /// <summary>
     /// モード変更時のハンドラー
     /// </summary>
@@ -2791,6 +2796,16 @@ public class ARNavigationManager_snap : MonoBehaviour
     {
         _currentMode = (NavigationMode)modeIndex;
         Debug.Log($"[Navigation] Mode changed to: {_currentMode}");
+
+        bool isOrange = (_currentMode == NavigationMode.OnTime);
+        SetRouteThemeColor(isOrange);
+
+        // UI（FuturisticHUDStyler）へモード変更を通知
+        var styler = FindObjectOfType<ARSpeedGuide.UI.FuturisticHUDStyler>();
+        if (styler != null)
+        {
+            styler.OnModeChanged(modeIndex);
+        }
         
         // OnTimeモードに切り替え時、予定到着時刻を設定
         if (_currentMode == NavigationMode.OnTime && _isMoving)
@@ -2798,6 +2813,27 @@ public class ARNavigationManager_snap : MonoBehaviour
             int remainingSeconds = ParseDurationToSeconds(_routeDuration) - _pausedTimeSeconds;
             _plannedArrivalTime = System.DateTime.Now.AddSeconds(remainingSeconds);
             Debug.Log($"[Navigation] Planned arrival time set to: {_plannedArrivalTime:HH:mm}");
+        }
+    }
+
+    /// <summary>
+    /// モードに応じて経路ライン（パーティクル）の色をシアン／オレンジに切り替える
+    /// </summary>
+    public void SetRouteThemeColor(bool isOrange)
+    {
+        DotColor = isOrange ? _onTimeRouteColor : _guideRouteColor;
+        CrossingDotColor = isOrange ? _onTimeCrossingColor : _guideCrossingColor;
+
+        if (_dotMaterial != null)
+        {
+            _dotMaterial.color = DotColor;
+        }
+
+        if (_routeParticleSystem != null)
+        {
+            var main = _routeParticleSystem.main;
+            main.startColor = DotColor;
+            UpdateRouteParticles();
         }
     }
     

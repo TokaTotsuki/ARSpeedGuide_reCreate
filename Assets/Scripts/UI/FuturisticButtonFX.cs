@@ -26,6 +26,7 @@ namespace ARSpeedGuide.UI
         private Coroutine _scaleCoroutine;
         private bool _isPressed = false;
         private bool _isHovered = false;
+        private bool _isOrange = false;
 
         void Awake()
         {
@@ -122,11 +123,20 @@ namespace ARSpeedGuide.UI
             UpdateVisualState();
         }
 
+        /// <summary>
+        /// アクセントカラー（シアン／オレンジ）を切り替え
+        /// </summary>
+        public void SetThemeColor(bool isOrange)
+        {
+            _isOrange = isOrange;
+            UpdateVisualState();
+        }
+
         private void UpdateVisualState()
         {
             if (_bgImage == null) return;
             bool high = _isPressed || _isHovered;
-            _bgImage.sprite = FuturisticUITheme.GetButtonSprite(highlighted: high);
+            _bgImage.sprite = FuturisticUITheme.GetButtonSprite(highlighted: high, isOrange: _isOrange);
         }
 
         private void StartScaleAnim(Vector3 target)

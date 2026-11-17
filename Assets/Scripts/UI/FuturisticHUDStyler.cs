@@ -7,7 +7,8 @@ namespace ARSpeedGuide.UI
 {
     /// <summary>
     /// Canvas上の全UI要素を近未来系（サイバー・ミニマルHUD）に自動スタイリングし、
-    /// ドロップダウンのドラム式ロールピッカー化やモード連動ハイライトを制御する統括コンポーネント。
+    /// ドロップダウン（案内モード・設定速度・到着時刻）のドラム式ロールピッカー化や
+    /// モード連動（道案内＝シアン／時間厳守＝オレンジ＋経路ライン変色）を制御する統括コンポーネント。
     /// </summary>
     [ExecuteAlways]
     public class FuturisticHUDStyler : MonoBehaviour
@@ -17,6 +18,7 @@ namespace ARSpeedGuide.UI
         public ARNavigationManager_snap navManager;
 
         [Header("Created Roll Pickers")]
+        public RollPickerUI modePicker;
         public RollPickerUI speedPicker;
         public RollPickerUI arrivalHourPicker;
         public RollPickerUI arrivalMinutePicker;
@@ -50,6 +52,11 @@ namespace ARSpeedGuide.UI
         {
             if (navManager == null) navManager = FindObjectOfType<ARNavigationManager_snap>();
             if (navManager == null) return;
+
+            if (modePicker != null && navManager.ModeDropdown != null)
+            {
+                modePicker.InitializeFromDropdown(navManager.ModeDropdown);
+            }
 
             if (speedPicker != null && navManager.SpeedDropdown != null)
             {
@@ -90,14 +97,11 @@ namespace ARSpeedGuide.UI
             // 2. 目的地入力欄のスタイリング
             StyleInputField(navManager?.DestinationInputField);
 
-            // 3. モード切替ドロップダウンのスタイリング
-            StyleModeDropdown(navManager?.ModeDropdown);
-
-            // 4. テキスト表示（RouteInfo / StatusText）のHUDカード化
+            // 3. テキスト表示（RouteInfo / StatusText）のHUDカード化
             StyleTextAsHudCard(navManager?.RouteInfoText);
             StyleTextAsHudCard(navManager?.StatusText);
 
-            // 5. ロールピッカーの生成・設置
+            // 4. ロールピッカー（モード選択、速度、到着時・分）の生成・設置
             SetupRollPickers();
         }
 
@@ -109,14 +113,14 @@ namespace ARSpeedGuide.UI
             fx.ApplyThemeStyle();
         }
 
-        private void StyleInputField(TMP_InputField input)
+        private void StyleInputField(TMP_InputField input, bool isOrange = false)
         {
             if (input == null) return;
 
             var img = input.GetComponent<Image>();
             if (img != null)
             {
-                img.sprite = FuturisticUITheme.GetInputBoxSprite(active: true);
+                img.sprite = FuturisticUITheme.GetInputBoxSprite(active: true, isOrange: isOrange);
                 img.type = Image.Type.Sliced;
                 img.color = Color.white;
             }
@@ -128,25 +132,6 @@ namespace ARSpeedGuide.UI
             if (input.placeholder != null && input.placeholder is TMP_Text ph)
             {
                 ph.color = FuturisticUITheme.TextDim;
-            }
-        }
-
-        private void StyleModeDropdown(TMP_Dropdown dropdown)
-        {
-            if (dropdown == null) return;
-
-            var img = dropdown.GetComponent<Image>();
-            if (img != null)
-            {
-                img.sprite = FuturisticUITheme.GetButtonSprite(highlighted: false);
-                img.type = Image.Type.Sliced;
-                img.color = Color.white;
-            }
-
-            if (dropdown.captionText != null)
-            {
-                dropdown.captionText.color = FuturisticUITheme.CyanGlow;
-                dropdown.captionText.fontStyle = FontStyles.Bold;
             }
         }
 
@@ -187,7 +172,7 @@ namespace ARSpeedGuide.UI
                 bg.raycastTarget = false;
             }
 
-            // 左端のシアンアクセントバーを生成
+            // 左端のシアン／オレンジアクセントバーを生成
             Transform barTr = bgGo.transform.Find("HudAccentBar");
             if (barTr == null)
             {
@@ -212,6 +197,12 @@ namespace ARSpeedGuide.UI
         private void SetupRollPickers()
         {
             if (navManager == null) return;
+
+            // モード切替ドロップダウンのロールピッカー化
+            if (navManager.ModeDropdown != null)
+            {
+                modePicker = CreateOrGetRollPicker(navManager.ModeDropdown, "案内モード", "ModeRollPicker");
+            }
 
             // 速度ドロップダウンのロールピッカー化
             if (navManager.SpeedDropdown != null)
@@ -278,22 +269,83 @@ namespace ARSpeedGuide.UI
         }
 
         /// <summary>
-        /// モード切替時に、選択されたモードのピッカーを強調し、他方を減光する
-        /// 0: 道案内モード（速度を強調、到着時刻を減光）
-        /// 1: 時間厳守モード（到着時刻を強調、速度を減光）
+        /// モード切替時に、アクセントカラーと各ピッカーの強調／減光、経路ライン色を切り替える
+        /// 0: 道案内モード（シアンアクセント、速度を強調、到着時刻を減光、経路＝水色）
+        /// 1: 時間厳守モード（オレンジアクセント、到着時刻を強調、速度を減光、経路＝オレンジ）
         /// </summary>
-        private void OnModeChanged(int modeIndex)
+        public void OnModeChanged(int modeIndex)
         {
             bool isGuideMode = (modeIndex == 0);
+            bool isOrange = !isGuideMode; // 時間厳守モード中はオレンジ！
 
+            // 1. モードピッカー自身のアクセントカラー更新
+            if (modePicker != null)
+            {
+                modePicker.SetHighlightState(true, isOrange);
+            }
+
+            // 2. 速度ピッカー（道案内モード時のみシアンで強調、時間厳守時は減光）
             if (speedPicker != null)
-                speedPicker.SetHighlightState(isGuideMode);
+            {
+                speedPicker.SetHighlightState(isGuideMode, false);
+            }
 
+            // 3. 到着時刻ピッカー（時間厳守モード時はオレンジで強調、道案内時は減光）
             if (arrivalHourPicker != null)
-                arrivalHourPicker.SetHighlightState(!isGuideMode);
+            {
+                arrivalHourPicker.SetHighlightState(!isGuideMode, isOrange);
+            }
 
             if (arrivalMinutePicker != null)
-                arrivalMinutePicker.SetHighlightState(!isGuideMode);
+            {
+                arrivalMinutePicker.SetHighlightState(!isGuideMode, isOrange);
+            }
+
+            // 4. ボタンのアクセントカラー切り替え
+            UpdateAllButtonsTheme(isOrange);
+
+            // 5. HUDカードの左アクセントバーの切り替え
+            UpdateHudCardsAccent(isOrange);
+
+            // 6. 目的地入力欄の枠線切り替え
+            StyleInputField(navManager?.DestinationInputField, isOrange);
+
+            // 7. ARNavigationManager_snap の経路ライン（パーティクル）色切り替え
+            if (navManager != null)
+            {
+                navManager.SetRouteThemeColor(isOrange);
+            }
+        }
+
+        private void UpdateAllButtonsTheme(bool isOrange)
+        {
+            var buttons = new Button[] { navManager?.NavigateButton, navManager?.StartMovementButton, navManager?.SaveLogButton };
+            foreach (var btn in buttons)
+            {
+                if (btn == null) continue;
+                var fx = btn.GetComponent<FuturisticButtonFX>();
+                if (fx != null) fx.SetThemeColor(isOrange);
+            }
+        }
+
+        private void UpdateHudCardsAccent(bool isOrange)
+        {
+            Color accentColor = isOrange ? FuturisticUITheme.OrangePrimary : FuturisticUITheme.CyanPrimary;
+            var texts = new TMP_Text[] { navManager?.RouteInfoText, navManager?.StatusText };
+            foreach (var t in texts)
+            {
+                if (t == null) continue;
+                Transform bgTr = t.transform.Find("HudCardBg");
+                if (bgTr != null)
+                {
+                    Transform barTr = bgTr.Find("HudAccentBar");
+                    if (barTr != null)
+                    {
+                        var barImg = barTr.GetComponent<Image>();
+                        if (barImg != null) barImg.color = accentColor;
+                    }
+                }
+            }
         }
     }
 }

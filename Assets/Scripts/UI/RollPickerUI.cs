@@ -47,6 +47,7 @@ namespace ARSpeedGuide.UI
         private TMP_Text _btnDownText;
         private List<TMP_Text> _itemTexts = new List<TMP_Text>();
         private bool _isHighlighted = true;
+        private bool _isOrange = false;
 
         public int SelectedIndex => _selectedIndex;
         public string SelectedOption => (_selectedIndex >= 0 && _selectedIndex < _options.Count) ? _options[_selectedIndex] : "";
@@ -130,31 +131,41 @@ namespace ARSpeedGuide.UI
         }
 
         /// <summary>
-        /// 選択中のモードに応じてシアン強調 / 減光を切り替える
+        /// 選択中のモードに応じてシアン／オレンジ強調または減光を切り替える
         /// </summary>
-        public void SetHighlightState(bool highlighted)
+        public void SetHighlightState(bool highlighted, bool isOrange = false)
         {
             _isHighlighted = highlighted;
+            _isOrange = isOrange;
+
+            Color primary = _isOrange ? FuturisticUITheme.OrangePrimary : FuturisticUITheme.CyanPrimary;
+            Color glow = _isOrange ? FuturisticUITheme.OrangeGlow : FuturisticUITheme.CyanGlow;
+
             if (_bgFrame != null)
             {
-                _bgFrame.sprite = FuturisticUITheme.GetInputBoxSprite(active: highlighted);
+                _bgFrame.sprite = FuturisticUITheme.GetInputBoxSprite(active: highlighted, isOrange: _isOrange);
                 _bgFrame.color = new Color(1f, 1f, 1f, highlighted ? 1.0f : 0.40f);
             }
             if (_centerIndicator != null)
             {
-                _centerIndicator.color = highlighted ? FuturisticUITheme.CyanPrimary : FuturisticUITheme.SlateBorder;
+                Color indFill = _isOrange
+                    ? new Color(0.80f, 0.40f, 0.00f, 0.20f)
+                    : new Color(0.00f, 0.45f, 0.70f, 0.20f);
+                _centerIndicator.sprite = FuturisticUITheme.GetRoundedBorderSprite(radius: 6, borderWidth: 1,
+                    fillColor: indFill, borderColor: primary);
+                _centerIndicator.color = highlighted ? primary : FuturisticUITheme.SlateBorder;
             }
             if (_headerText != null)
             {
-                _headerText.color = highlighted ? FuturisticUITheme.CyanGlow : FuturisticUITheme.TextDim;
+                _headerText.color = highlighted ? glow : FuturisticUITheme.TextDim;
             }
             if (_btnUpText != null)
             {
-                _btnUpText.color = highlighted ? FuturisticUITheme.CyanGlow : FuturisticUITheme.TextSubtle;
+                _btnUpText.color = highlighted ? glow : FuturisticUITheme.TextSubtle;
             }
             if (_btnDownText != null)
             {
-                _btnDownText.color = highlighted ? FuturisticUITheme.CyanGlow : FuturisticUITheme.TextSubtle;
+                _btnDownText.color = highlighted ? glow : FuturisticUITheme.TextSubtle;
             }
             UpdateItemDisplays();
         }
@@ -304,7 +315,9 @@ namespace ARSpeedGuide.UI
 
                     txt.transform.localScale = new Vector3(scaleFactor, scaleFactor, 1f);
 
-                    Color c = (absDist < 0.45f && _isHighlighted) ? FuturisticUITheme.TextWhite : FuturisticUITheme.TextDim;
+                    Color c = (absDist < 0.45f && _isHighlighted)
+                        ? (_isOrange ? FuturisticUITheme.OrangeGlow : FuturisticUITheme.TextWhite)
+                        : FuturisticUITheme.TextDim;
                     c.a *= alphaFactor;
                     txt.color = c;
                     txt.fontStyle = (absDist < 0.45f) ? FontStyles.Bold : FontStyles.Normal;

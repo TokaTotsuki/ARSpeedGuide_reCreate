@@ -15,10 +15,15 @@ namespace ARSpeedGuide.UI
         public static readonly Color BgDarkPanel     = new Color(0.06f, 0.12f, 0.20f, 0.85f); // #0F1F33 (Alpha 85%)
         public static readonly Color BgDarkInput     = new Color(0.03f, 0.06f, 0.10f, 0.90f);
 
-        // サイバーシアン（UFO・ワープゲートと呼応するメインアクセント）
+        // サイバーシアン（道案内モード用メインアクセント）
         public static readonly Color CyanPrimary     = new Color(0.00f, 0.83f, 1.00f, 0.85f); // #00D4FF
         public static readonly Color CyanGlow        = new Color(0.20f, 0.90f, 1.00f, 1.00f);
         public static readonly Color CyanDim         = new Color(0.00f, 0.50f, 0.70f, 0.40f);
+
+        // サイバーオレンジ（時間厳守モード用メインアクセント）
+        public static readonly Color OrangePrimary   = new Color(1.00f, 0.55f, 0.05f, 0.90f); // #FF8C0D
+        public static readonly Color OrangeGlow      = new Color(1.00f, 0.72f, 0.20f, 1.00f);
+        public static readonly Color OrangeDim       = new Color(0.70f, 0.35f, 0.00f, 0.40f);
 
         // サブアクセント
         public static readonly Color SlateBorder     = new Color(0.15f, 0.25f, 0.38f, 0.60f); // 非選択・無効時
@@ -122,21 +127,26 @@ namespace ARSpeedGuide.UI
         }
 
         /// <summary>
-        /// ボタン用（シアン枠＋半透明ダーク背景）
+        /// ボタン用（シアン／オレンジ枠＋半透明ダーク背景）
         /// </summary>
-        public static Sprite GetButtonSprite(bool highlighted = false)
+        public static Sprite GetButtonSprite(bool highlighted = false, bool isOrange = false)
         {
-            Color border = highlighted ? CyanGlow : CyanPrimary;
-            Color fill = highlighted ? new Color(0.00f, 0.20f, 0.35f, 0.85f) : BgDarkPanel;
+            Color primary = isOrange ? OrangePrimary : CyanPrimary;
+            Color glow = isOrange ? OrangeGlow : CyanGlow;
+            Color fillHighlight = isOrange ? new Color(0.35f, 0.16f, 0.02f, 0.85f) : new Color(0.00f, 0.20f, 0.35f, 0.85f);
+
+            Color border = highlighted ? glow : primary;
+            Color fill = highlighted ? fillHighlight : BgDarkPanel;
             return GetRoundedBorderSprite(radius: 14, borderWidth: 2, fillColor: fill, borderColor: border);
         }
 
         /// <summary>
-        /// 入力欄・ピッカー枠用
+        /// 入力欄・ピッカー枠用（シアン／オレンジ枠）
         /// </summary>
-        public static Sprite GetInputBoxSprite(bool active = false)
+        public static Sprite GetInputBoxSprite(bool active = false, bool isOrange = false)
         {
-            Color border = active ? CyanPrimary : SlateBorder;
+            Color primary = isOrange ? OrangePrimary : CyanPrimary;
+            Color border = active ? primary : SlateBorder;
             return GetRoundedBorderSprite(radius: 10, borderWidth: active ? 2 : 1, fillColor: BgDarkInput, borderColor: border);
         }
     }
