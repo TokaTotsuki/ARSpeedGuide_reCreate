@@ -359,6 +359,10 @@ public class ARNavigationManager_snap : MonoBehaviour
                 Debug.Log("[UI] FuturisticHUDStyler を Canvas に自動追加・初期化しました");
             }
         }
+        if (styler != null)
+        {
+            styler.RefreshAllPickers();
+        }
     }
 
     private void OnDestroy()

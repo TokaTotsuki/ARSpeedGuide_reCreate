@@ -7,8 +7,9 @@ namespace ARSpeedGuide.UI
 {
     /// <summary>
     /// Canvas上の全UI要素を近未来系（サイバー・ミニマルHUD）に自動スタイリングし、
-    /// ドロップダウンのロールピッカー化やモード連動ハイライトを制御する統括コンポーネント。
+    /// ドロップダウンのドラム式ロールピッカー化やモード連動ハイライトを制御する統括コンポーネント。
     /// </summary>
+    [ExecuteAlways]
     public class FuturisticHUDStyler : MonoBehaviour
     {
         [Header("Target UI References")]
@@ -29,31 +30,48 @@ namespace ARSpeedGuide.UI
         void Start()
         {
             ApplyAllStyles();
-            StartCoroutine(DeferredInit());
+            if (Application.isPlaying)
+            {
+                StartCoroutine(DeferredInit());
+            }
         }
 
         private IEnumerator DeferredInit()
         {
-            // ARNavigationManager_snap の Start() でドロップダウンが初期化されるのを1フレーム待つ
+            // ARNavigationManager_snap の Start() でドロップダウンの選択肢が生成されるのを待機
             yield return null;
+            RefreshAllPickers();
+        }
 
-            if (navManager != null)
+        /// <summary>
+        /// 全ロールピッカーの選択肢・現在値を同期し、モード連動ハイライトを再適用
+        /// </summary>
+        public void RefreshAllPickers()
+        {
+            if (navManager == null) navManager = FindObjectOfType<ARNavigationManager_snap>();
+            if (navManager == null) return;
+
+            if (speedPicker != null && navManager.SpeedDropdown != null)
             {
-                if (speedPicker != null && navManager.SpeedDropdown != null)
-                    speedPicker.InitializeFromDropdown(navManager.SpeedDropdown);
+                speedPicker.InitializeFromDropdown(navManager.SpeedDropdown);
+            }
 
-                if (arrivalHourPicker != null && navManager.ArrivalHourDropdown != null)
-                    arrivalHourPicker.InitializeFromDropdown(navManager.ArrivalHourDropdown);
+            if (arrivalHourPicker != null && navManager.ArrivalHourDropdown != null)
+            {
+                arrivalHourPicker.InitializeFromDropdown(navManager.ArrivalHourDropdown);
+            }
 
-                if (arrivalMinutePicker != null && navManager.ArrivalMinuteDropdown != null)
-                    arrivalMinutePicker.InitializeFromDropdown(navManager.ArrivalMinuteDropdown);
+            if (arrivalMinutePicker != null && navManager.ArrivalMinuteDropdown != null)
+            {
+                arrivalMinutePicker.InitializeFromDropdown(navManager.ArrivalMinuteDropdown);
+            }
 
-                // モード変更の監視
-                if (navManager.ModeDropdown != null)
-                {
-                    navManager.ModeDropdown.onValueChanged.AddListener(OnModeChanged);
-                    OnModeChanged(navManager.ModeDropdown.value);
-                }
+            // モード変更の監視
+            if (navManager.ModeDropdown != null)
+            {
+                navManager.ModeDropdown.onValueChanged.RemoveListener(OnModeChanged);
+                navManager.ModeDropdown.onValueChanged.AddListener(OnModeChanged);
+                OnModeChanged(navManager.ModeDropdown.value);
             }
         }
 
@@ -181,23 +199,23 @@ namespace ARSpeedGuide.UI
             // 速度ドロップダウンのロールピッカー化
             if (navManager.SpeedDropdown != null)
             {
-                speedPicker = CreateOrGetRollPicker(navManager.SpeedDropdown, "速度", "SpeedRollPicker");
+                speedPicker = CreateOrGetRollPicker(navManager.SpeedDropdown, "設定速度", "SpeedRollPicker");
             }
 
             // 到着時刻（時）
             if (navManager.ArrivalHourDropdown != null)
             {
-                arrivalHourPicker = CreateOrGetRollPicker(navManager.ArrivalHourDropdown, "時", "HourRollPicker");
+                arrivalHourPicker = CreateOrGetRollPicker(navManager.ArrivalHourDropdown, "到着 (時)", "HourRollPicker");
             }
 
             // 到着時刻（分）
             if (navManager.ArrivalMinuteDropdown != null)
             {
-                arrivalMinutePicker = CreateOrGetRollPicker(navManager.ArrivalMinuteDropdown, "分", "MinuteRollPicker");
+                arrivalMinutePicker = CreateOrGetRollPicker(navManager.ArrivalMinuteDropdown, "到着 (分)", "MinuteRollPicker");
             }
         }
 
-        private RollPickerUI CreateOrGetRollPicker(TMP_Dropdown srcDropdown, string label, string goName)
+        public RollPickerUI CreateOrGetRollPicker(TMP_Dropdown srcDropdown, string label, string goName)
         {
             Transform existing = srcDropdown.transform.parent.Find(goName);
             GameObject pickerGo;
@@ -213,25 +231,31 @@ namespace ARSpeedGuide.UI
                 dstRt.anchorMax = srcRt.anchorMax;
                 dstRt.pivot = srcRt.pivot;
                 dstRt.anchoredPosition = srcRt.anchoredPosition;
-                dstRt.sizeDelta = new Vector2(srcRt.sizeDelta.x, Mathf.Max(srcRt.sizeDelta.y, 90f));
-
-                // 元のドロップダウン本体は視覚的に隠す（機能・イベントは同期で動作）
-                var canvasGroup = srcDropdown.GetComponent<CanvasGroup>();
-                if (canvasGroup == null) canvasGroup = srcDropdown.gameObject.AddComponent<CanvasGroup>();
-                canvasGroup.alpha = 0f;
-                canvasGroup.blocksRaycasts = false;
+                dstRt.sizeDelta = new Vector2(srcRt.sizeDelta.x, 96f);
             }
             else
             {
                 pickerGo = existing.gameObject;
             }
 
+            // 元のドロップダウン本体は視覚的に隠す（データ・イベントは同期で動作）
+            var canvasGroup = srcDropdown.GetComponent<CanvasGroup>();
+            if (canvasGroup == null) canvasGroup = srcDropdown.gameObject.AddComponent<CanvasGroup>();
+            canvasGroup.alpha = 0f;
+            canvasGroup.blocksRaycasts = false;
+            canvasGroup.interactable = false;
+
             var picker = pickerGo.GetComponent<RollPickerUI>();
             if (picker == null) picker = pickerGo.AddComponent<RollPickerUI>();
             picker.targetDropdown = srcDropdown;
             picker.headerLabel = label;
-            picker.itemHeight = 30f;
-            picker.visibleHalfCount = 1; // 上1行・中央1行・下1行（省スペースな3行ロール）
+            picker.itemHeight = 32f;
+            picker.EnsureHierarchy();
+
+            if (srcDropdown.options.Count > 0)
+            {
+                picker.InitializeFromDropdown(srcDropdown);
+            }
 
             return picker;
         }

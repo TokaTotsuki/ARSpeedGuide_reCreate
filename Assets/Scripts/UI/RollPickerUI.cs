@@ -9,11 +9,15 @@ using UnityEngine.UI;
 namespace ARSpeedGuide.UI
 {
     /// <summary>
-    /// TMP_Dropdown と完全同期するドラム／ホイール式ロールピッカー。
-    /// 上下スワイプで慣性回転し、中央の項目にスナップする。
-    /// 既存のロジック（ARNavigationManager_snap）側の Dropdown.value を直接読み書きするため非破壊で導入可能。
+    /// TMP_Dropdown と完全同期するサイバー・ミニマルHUDドラム／ホイール式ロールピッカー。
+    /// - 上下ドラッグ／フリックによる慣性回転と滑らかなスナップ
+    /// - 上下矢印ボタンおよびスロットタップによるダイレクト歩進
+    /// - NotoSansJP-Medium SDF フォントの確実な継承（非表示不具合の解消）
+    /// - RectMask2D による精密なはみ出しクリッピング
+    /// - モード連動によるシアン強調（Active）／減光（Inactive）
     /// </summary>
-    public class RollPickerUI : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
+    [ExecuteAlways]
+    public class RollPickerUI : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler, IPointerClickHandler
     {
         [Header("Target Dropdown")]
         public TMP_Dropdown targetDropdown;
@@ -22,8 +26,7 @@ namespace ARSpeedGuide.UI
         public string headerLabel = "";
 
         [Header("Wheel Appearance")]
-        public float itemHeight = 36f;
-        public int visibleHalfCount = 2; // 中央の上2行・下2行（計5行表示）
+        public float itemHeight = 32f;
         public float snapSpeed = 16f;
 
         private List<string> _options = new List<string>();
@@ -33,15 +36,24 @@ namespace ARSpeedGuide.UI
         private bool _isDragging = false;
         private bool _isInitialized = false;
 
+        private RectTransform _rectTransform;
         private RectTransform _container;
-        private List<TMP_Text> _itemTexts = new List<TMP_Text>();
         private Image _bgFrame;
         private Image _centerIndicator;
         private TMP_Text _headerText;
+        private Button _btnUp;
+        private Button _btnDown;
+        private TMP_Text _btnUpText;
+        private TMP_Text _btnDownText;
+        private List<TMP_Text> _itemTexts = new List<TMP_Text>();
         private bool _isHighlighted = true;
+
+        public int SelectedIndex => _selectedIndex;
+        public string SelectedOption => (_selectedIndex >= 0 && _selectedIndex < _options.Count) ? _options[_selectedIndex] : "";
 
         void Awake()
         {
+            _rectTransform = GetComponent<RectTransform>();
             EnsureHierarchy();
         }
 
@@ -61,16 +73,24 @@ namespace ARSpeedGuide.UI
             targetDropdown = dropdown;
             if (targetDropdown == null) return;
 
-            // ドロップダウン本体の標準ポップアップは非表示にする
-            var dropImage = targetDropdown.GetComponent<Image>();
-            if (dropImage != null) dropImage.enabled = false;
-            // ドロップダウンのクリックによるデフォルトテンプレート展開を防止
-            targetDropdown.interactable = false;
+            // ドロップダウン本体の標準UI（背景やクリック判定）を非表示にする
+            var cg = targetDropdown.GetComponent<CanvasGroup>();
+            if (cg == null) cg = targetDropdown.gameObject.AddComponent<CanvasGroup>();
+            cg.alpha = 0f;
+            cg.blocksRaycasts = false;
+            cg.interactable = false;
 
+            // オプション一覧を同期
             _options.Clear();
             foreach (var opt in targetDropdown.options)
             {
                 _options.Add(opt.text);
+            }
+
+            // オプションが空の場合はプレビュー用のデフォルトを用意（エディタ表示用）
+            if (_options.Count == 0)
+            {
+                _options.Add("--");
             }
 
             _selectedIndex = Mathf.Clamp(targetDropdown.value, 0, Mathf.Max(0, _options.Count - 1));
@@ -81,18 +101,31 @@ namespace ARSpeedGuide.UI
             targetDropdown.onValueChanged.RemoveListener(OnExternalDropdownChanged);
             targetDropdown.onValueChanged.AddListener(OnExternalDropdownChanged);
 
+            // フォントの継承
+            ApplyFont(ResolveFontAsset());
+
             _isInitialized = true;
             UpdateItemDisplays();
+        }
+
+        /// <summary>
+        /// 外部で targetDropdown の options が更新された場合に再読み込み
+        /// </summary>
+        public void RefreshOptions()
+        {
+            if (targetDropdown != null)
+            {
+                InitializeFromDropdown(targetDropdown);
+            }
         }
 
         private void OnExternalDropdownChanged(int newValue)
         {
             if (_isDragging) return;
-            if (newValue != _selectedIndex)
+            if (newValue != _selectedIndex && newValue >= 0 && newValue < _options.Count)
             {
-                _selectedIndex = Mathf.Clamp(newValue, 0, Mathf.Max(0, _options.Count - 1));
-                // スムーズにスクロールさせる
-                _velocity = (_selectedIndex - _scrollPos) * 10f;
+                _selectedIndex = newValue;
+                _velocity = (_selectedIndex - _scrollPos) * 12f;
             }
         }
 
@@ -115,6 +148,14 @@ namespace ARSpeedGuide.UI
             {
                 _headerText.color = highlighted ? FuturisticUITheme.CyanGlow : FuturisticUITheme.TextDim;
             }
+            if (_btnUpText != null)
+            {
+                _btnUpText.color = highlighted ? FuturisticUITheme.CyanGlow : FuturisticUITheme.TextSubtle;
+            }
+            if (_btnDownText != null)
+            {
+                _btnDownText.color = highlighted ? FuturisticUITheme.CyanGlow : FuturisticUITheme.TextSubtle;
+            }
             UpdateItemDisplays();
         }
 
@@ -122,35 +163,29 @@ namespace ARSpeedGuide.UI
         {
             if (!_isInitialized || _options.Count == 0) return;
 
-            // 外部で targetDropdown の options や value が直接変わった場合の同期
-            if (targetDropdown != null && targetDropdown.value != _selectedIndex && !_isDragging)
-            {
-                _selectedIndex = Mathf.Clamp(targetDropdown.value, 0, _options.Count - 1);
-            }
-
             if (!_isDragging)
             {
                 // 慣性スクロール
-                if (Mathf.Abs(_velocity) > 0.01f)
+                if (Mathf.Abs(_velocity) > 0.05f)
                 {
                     _scrollPos += _velocity * Time.unscaledDeltaTime;
-                    _velocity = Mathf.Lerp(_velocity, 0f, Time.unscaledDeltaTime * 8f);
+                    _velocity = Mathf.Lerp(_velocity, 0f, Time.unscaledDeltaTime * 10f);
 
-                    // 端でバウンド
-                    if (_scrollPos < 0f)
+                    // 端でソフトバウンド
+                    if (_scrollPos < -0.3f)
                     {
-                        _scrollPos = Mathf.Lerp(_scrollPos, 0f, Time.unscaledDeltaTime * 12f);
-                        _velocity *= 0.5f;
+                        _scrollPos = Mathf.Lerp(_scrollPos, 0f, Time.unscaledDeltaTime * 15f);
+                        _velocity *= 0.3f;
                     }
-                    else if (_scrollPos > _options.Count - 1)
+                    else if (_scrollPos > _options.Count - 0.7f)
                     {
-                        _scrollPos = Mathf.Lerp(_scrollPos, _options.Count - 1, Time.unscaledDeltaTime * 12f);
-                        _velocity *= 0.5f;
+                        _scrollPos = Mathf.Lerp(_scrollPos, _options.Count - 1, Time.unscaledDeltaTime * 15f);
+                        _velocity *= 0.3f;
                     }
                 }
                 else
                 {
-                    // 最寄りインデックスへのスナップ
+                    // 最寄りインデックスへのスムーズスナップ
                     int targetIdx = Mathf.Clamp(Mathf.RoundToInt(_scrollPos), 0, _options.Count - 1);
                     _scrollPos = Mathf.Lerp(_scrollPos, targetIdx, Time.unscaledDeltaTime * snapSpeed);
 
@@ -174,7 +209,6 @@ namespace ARSpeedGuide.UI
             if (targetDropdown != null && targetDropdown.value != newIndex)
             {
                 targetDropdown.value = newIndex;
-                // TMP_Dropdown の value 変更時にイベントを確実に発火
                 targetDropdown.onValueChanged.Invoke(newIndex);
             }
         }
@@ -188,11 +222,12 @@ namespace ARSpeedGuide.UI
         public void OnDrag(PointerEventData eventData)
         {
             if (itemHeight <= 0f) return;
-            // 縦ドラッグ量をインデックス差分に変換（指を上に動かすと正の方向へ回転）
-            float deltaIndex = -eventData.delta.y / itemHeight;
+            // 縦ドラッグ量をインデックス差分に変換（指を上へ動かすと正の方向へ回転）
+            float deltaIndex = eventData.delta.y / itemHeight;
             _scrollPos += deltaIndex;
-            _velocity = -eventData.delta.y / (itemHeight * Mathf.Max(0.001f, Time.unscaledDeltaTime));
+            _velocity = eventData.delta.y / (itemHeight * Mathf.Max(0.001f, Time.unscaledDeltaTime));
             _velocity = Mathf.Clamp(_velocity, -35f, 35f);
+            UpdateItemDisplays();
         }
 
         public void OnEndDrag(PointerEventData eventData)
@@ -200,70 +235,106 @@ namespace ARSpeedGuide.UI
             _isDragging = false;
         }
 
-        /// <summary>
-        /// 上下項目をタップしたときに1行分ステップ送り
-        /// </summary>
-        public void StepScroll(int step)
+        public void OnPointerClick(PointerEventData eventData)
         {
-            int targetIdx = Mathf.Clamp(_selectedIndex + step, 0, _options.Count - 1);
-            _selectedIndex = targetIdx;
-            _velocity = (_selectedIndex - _scrollPos) * 15f;
+            if (_isDragging || eventData.dragging) return;
+
+            // クリック位置が中央より上なら前項目、下なら次項目へステップ
+            if (_rectTransform == null) _rectTransform = GetComponent<RectTransform>();
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(_rectTransform, eventData.position, eventData.pressEventCamera, out Vector2 localPoint))
+            {
+                if (localPoint.y > itemHeight * 0.45f)
+                {
+                    Step(-1);
+                }
+                else if (localPoint.y < -itemHeight * 0.45f)
+                {
+                    Step(1);
+                }
+            }
         }
 
+        /// <summary>
+        /// 指定ステップ分（+1 / -1）スクロール送り
+        /// </summary>
+        public void Step(int step)
+        {
+            if (_options.Count == 0) return;
+            int targetIdx = Mathf.Clamp(_selectedIndex + step, 0, _options.Count - 1);
+            if (targetIdx != _selectedIndex)
+            {
+                _selectedIndex = targetIdx;
+                _velocity = (_selectedIndex - _scrollPos) * 16f;
+                NotifySelectionChanged(_selectedIndex);
+            }
+        }
+
+        /// <summary>
+        /// 5つの再利用テキストスロットを動的配置し、ドラムロール回転をリアルタイム補間表示
+        /// </summary>
         private void UpdateItemDisplays()
         {
-            int totalSlots = visibleHalfCount * 2 + 1;
-            int centerSlot = visibleHalfCount;
+            if (_itemTexts == null || _itemTexts.Count == 0) return;
 
-            for (int i = 0; i < totalSlots; i++)
+            int centerSlotIndex = 2; // Slot_2 が中央基準
+            int centerInt = Mathf.RoundToInt(_scrollPos);
+
+            for (int i = 0; i < _itemTexts.Count; i++)
             {
-                int offsetFromCenter = i - centerSlot; // -2, -1, 0, +1, +2
-                float itemVirtualIndex = _scrollPos + offsetFromCenter;
-                int intIndex = Mathf.RoundToInt(itemVirtualIndex);
-
                 TMP_Text txt = _itemTexts[i];
-                if (intIndex >= 0 && intIndex < _options.Count)
-                {
-                    txt.text = _options[intIndex];
-                    float dist = Mathf.Abs(itemVirtualIndex - intIndex); // 0.0〜0.5
-                    float distFromCenter = Mathf.Abs(_scrollPos - intIndex);
+                if (txt == null) continue;
 
-                    // 中央に近いほど大きく・明るく
-                    float scaleFactor = Mathf.Lerp(1.0f, 0.78f, Mathf.Clamp01(distFromCenter / (visibleHalfCount + 0.5f)));
-                    float alphaFactor = Mathf.Lerp(1.0f, 0.25f, Mathf.Clamp01(distFromCenter / (visibleHalfCount + 0.2f)));
+                int slotOffset = i - centerSlotIndex; // -2, -1, 0, +1, +2
+                int itemIndex = centerInt + slotOffset;
+                float distFromCenter = itemIndex - _scrollPos; // 連続値オフセット
+
+                // 物理ドラムのY位置（dist > 0 の項目は下、dist < 0 の項目は上に配置）
+                float yPos = -distFromCenter * itemHeight;
+
+                if (itemIndex >= 0 && itemIndex < _options.Count)
+                {
+                    txt.text = _options[itemIndex];
+
+                    float absDist = Mathf.Abs(distFromCenter);
+                    // 中央に近いほど拡大・強調
+                    float scaleFactor = Mathf.Lerp(1.0f, 0.72f, Mathf.Clamp01(absDist / 1.8f));
+                    float alphaFactor = Mathf.Lerp(1.0f, 0.25f, Mathf.Clamp01(absDist / 1.5f));
 
                     if (!_isHighlighted) alphaFactor *= 0.45f;
 
-                    txt.transform.localScale = Vector3.one * scaleFactor;
-                    Color c = (distFromCenter < 0.5f && _isHighlighted) ? FuturisticUITheme.TextWhite : FuturisticUITheme.TextDim;
+                    txt.transform.localScale = new Vector3(scaleFactor, scaleFactor, 1f);
+
+                    Color c = (absDist < 0.45f && _isHighlighted) ? FuturisticUITheme.TextWhite : FuturisticUITheme.TextDim;
                     c.a *= alphaFactor;
                     txt.color = c;
-                    txt.fontStyle = (distFromCenter < 0.5f) ? FontStyles.Bold : FontStyles.Normal;
+                    txt.fontStyle = (absDist < 0.45f) ? FontStyles.Bold : FontStyles.Normal;
                 }
                 else
                 {
                     txt.text = "";
                 }
 
-                // Y位置の更新（ロールの上下配置）
-                float yPos = -offsetFromCenter * itemHeight;
-                // スクロールの端数オフセットを反映
-                float frac = (_scrollPos - Mathf.Floor(_scrollPos));
                 txt.rectTransform.anchoredPosition = new Vector2(0f, yPos);
             }
         }
 
-        private void EnsureHierarchy()
+        /// <summary>
+        /// 階層構造（背景、中央バー、マスクコンテナ、スロット群、矢印ボタン、ヘッダー）を自己構築
+        /// </summary>
+        public void EnsureHierarchy()
         {
-            var rt = GetComponent<RectTransform>();
-            if (rt == null) rt = gameObject.AddComponent<RectTransform>();
+            _rectTransform = GetComponent<RectTransform>();
+            if (_rectTransform == null) _rectTransform = gameObject.AddComponent<RectTransform>();
 
             // 背景フレーム
             _bgFrame = GetComponent<Image>();
             if (_bgFrame == null) _bgFrame = gameObject.AddComponent<Image>();
-            _bgFrame.sprite = FuturisticUITheme.GetInputBoxSprite(active: true);
+            _bgFrame.sprite = FuturisticUITheme.GetInputBoxSprite(active: _isHighlighted);
             _bgFrame.type = Image.Type.Sliced;
             _bgFrame.color = Color.white;
+            _bgFrame.raycastTarget = true;
+
+            TMP_FontAsset fontAsset = ResolveFontAsset();
 
             // 中央インジケーター（選択行のシアンバー）
             Transform indTr = transform.Find("CenterIndicator");
@@ -273,14 +344,14 @@ namespace ARSpeedGuide.UI
                 indGo.transform.SetParent(transform, false);
                 indTr = indGo.transform;
                 var indRt = indGo.GetComponent<RectTransform>();
-                indRt.anchorMin = new Vector2(0.05f, 0.5f);
-                indRt.anchorMax = new Vector2(0.95f, 0.5f);
+                indRt.anchorMin = new Vector2(0.04f, 0.5f);
+                indRt.anchorMax = new Vector2(0.96f, 0.5f);
                 indRt.sizeDelta = new Vector2(0f, itemHeight);
                 indRt.anchoredPosition = Vector2.zero;
 
                 _centerIndicator = indGo.GetComponent<Image>();
                 _centerIndicator.sprite = FuturisticUITheme.GetRoundedBorderSprite(radius: 6, borderWidth: 1,
-                    fillColor: new Color(0.00f, 0.40f, 0.65f, 0.25f), borderColor: FuturisticUITheme.CyanPrimary);
+                    fillColor: new Color(0.00f, 0.45f, 0.70f, 0.20f), borderColor: FuturisticUITheme.CyanPrimary);
                 _centerIndicator.type = Image.Type.Sliced;
                 _centerIndicator.raycastTarget = false;
             }
@@ -289,61 +360,70 @@ namespace ARSpeedGuide.UI
                 _centerIndicator = indTr.GetComponent<Image>();
             }
 
-            // ヘッダーラベル（例: "速度", "到着時刻"）
+            // ヘッダーラベル（例: "設定速度", "到着 (時)"）
             Transform headTr = transform.Find("HeaderLabel");
-            if (!string.IsNullOrEmpty(headerLabel))
+            if (headTr == null)
             {
-                if (headTr == null)
-                {
-                    var headGo = new GameObject("HeaderLabel", typeof(RectTransform), typeof(TextMeshProUGUI));
-                    headGo.transform.SetParent(transform, false);
-                    var headRt = headGo.GetComponent<RectTransform>();
-                    headRt.anchorMin = new Vector2(0f, 1f);
-                    headRt.anchorMax = new Vector2(1f, 1f);
-                    headRt.pivot = new Vector2(0.5f, 0f);
-                    headRt.anchoredPosition = new Vector2(0f, 4f);
-                    headRt.sizeDelta = new Vector2(0f, 20f);
+                var headGo = new GameObject("HeaderLabel", typeof(RectTransform), typeof(TextMeshProUGUI));
+                headGo.transform.SetParent(transform, false);
+                headTr = headGo.transform;
+                var headRt = headGo.GetComponent<RectTransform>();
+                headRt.anchorMin = new Vector2(0f, 1f);
+                headRt.anchorMax = new Vector2(1f, 1f);
+                headRt.pivot = new Vector2(0.5f, 0f);
+                headRt.anchoredPosition = new Vector2(0f, 3f);
+                headRt.sizeDelta = new Vector2(0f, 22f);
 
-                    _headerText = headGo.GetComponent<TextMeshProUGUI>();
-                    _headerText.text = headerLabel;
-                    _headerText.fontSize = 14;
-                    _headerText.alignment = TextAlignmentOptions.Center;
-                    _headerText.color = FuturisticUITheme.CyanGlow;
-                    _headerText.raycastTarget = false;
-                }
+                _headerText = headGo.GetComponent<TextMeshProUGUI>();
+                _headerText.fontSize = 15;
+                _headerText.alignment = TextAlignmentOptions.Center;
+                _headerText.color = FuturisticUITheme.CyanGlow;
+                _headerText.raycastTarget = false;
+            }
+            else
+            {
+                _headerText = headTr.GetComponent<TextMeshProUGUI>();
+            }
+            if (_headerText != null)
+            {
+                _headerText.text = headerLabel;
+                if (fontAsset != null) _headerText.font = fontAsset;
             }
 
-            // スロットコンテナ
+            // スロットコンテナ（RectMask2D ではみ出しをクリッピング）
             Transform contTr = transform.Find("SlotsContainer");
             if (contTr == null)
             {
-                var contGo = new GameObject("SlotsContainer", typeof(RectTransform));
+                var contGo = new GameObject("SlotsContainer", typeof(RectTransform), typeof(RectMask2D));
                 contGo.transform.SetParent(transform, false);
                 _container = contGo.GetComponent<RectTransform>();
                 _container.anchorMin = Vector2.zero;
                 _container.anchorMax = Vector2.one;
-                _container.offsetMin = Vector2.zero;
-                _container.offsetMax = Vector2.zero;
+                _container.offsetMin = new Vector2(4f, 4f);
+                _container.offsetMax = new Vector2(-4f, -4f);
             }
             else
             {
                 _container = contTr.GetComponent<RectTransform>();
+                if (_container.GetComponent<RectMask2D>() == null)
+                {
+                    _container.gameObject.AddComponent<RectMask2D>();
+                }
             }
 
-            // アイテムテキスト行（5行分）の生成
-            int totalSlots = visibleHalfCount * 2 + 1;
-            while (_itemTexts.Count < totalSlots)
+            // 5つの再利用テキストスロット（-2, -1, 0, +1, +2）
+            _itemTexts.Clear();
+            for (int i = 0; i < 5; i++)
             {
-                int idx = _itemTexts.Count;
-                Transform slotTr = _container.Find($"Slot_{idx}");
+                Transform slotTr = _container.Find($"Slot_{i}");
                 TextMeshProUGUI tmp;
                 if (slotTr == null)
                 {
-                    var slotGo = new GameObject($"Slot_{idx}", typeof(RectTransform), typeof(TextMeshProUGUI));
+                    var slotGo = new GameObject($"Slot_{i}", typeof(RectTransform), typeof(TextMeshProUGUI));
                     slotGo.transform.SetParent(_container, false);
                     var slotRt = slotGo.GetComponent<RectTransform>();
-                    slotRt.anchorMin = new Vector2(0.05f, 0.5f);
-                    slotRt.anchorMax = new Vector2(0.95f, 0.5f);
+                    slotRt.anchorMin = new Vector2(0.02f, 0.5f);
+                    slotRt.anchorMax = new Vector2(0.98f, 0.5f);
                     slotRt.sizeDelta = new Vector2(0f, itemHeight);
 
                     tmp = slotGo.GetComponent<TextMeshProUGUI>();
@@ -355,8 +435,129 @@ namespace ARSpeedGuide.UI
                 {
                     tmp = slotTr.GetComponent<TextMeshProUGUI>();
                 }
+
+                if (fontAsset != null && tmp != null)
+                {
+                    tmp.font = fontAsset;
+                }
                 _itemTexts.Add(tmp);
             }
+
+            // 上矢印ボタン（BtnUp）
+            Transform upTr = transform.Find("BtnUp");
+            if (upTr == null)
+            {
+                var upGo = new GameObject("BtnUp", typeof(RectTransform), typeof(Image), typeof(Button));
+                upGo.transform.SetParent(transform, false);
+                var upRt = upGo.GetComponent<RectTransform>();
+                upRt.anchorMin = new Vector2(0.5f, 1f);
+                upRt.anchorMax = new Vector2(0.5f, 1f);
+                upRt.pivot = new Vector2(0.5f, 1f);
+                upRt.sizeDelta = new Vector2(40f, 18f);
+                upRt.anchoredPosition = new Vector2(0f, 0f);
+
+                var upImg = upGo.GetComponent<Image>();
+                upImg.color = new Color(0f, 0f, 0f, 0.01f); // 透明クリック領域
+
+                var upTxtGo = new GameObject("ArrowText", typeof(RectTransform), typeof(TextMeshProUGUI));
+                upTxtGo.transform.SetParent(upGo.transform, false);
+                var upTxtRt = upTxtGo.GetComponent<RectTransform>();
+                upTxtRt.anchorMin = Vector2.zero;
+                upTxtRt.anchorMax = Vector2.one;
+                upTxtRt.sizeDelta = Vector2.zero;
+
+                _btnUpText = upTxtGo.GetComponent<TextMeshProUGUI>();
+                _btnUpText.text = "▲";
+                _btnUpText.fontSize = 12;
+                _btnUpText.alignment = TextAlignmentOptions.Center;
+                _btnUpText.color = FuturisticUITheme.CyanGlow;
+                _btnUpText.raycastTarget = false;
+                if (fontAsset != null) _btnUpText.font = fontAsset;
+
+                _btnUp = upGo.GetComponent<Button>();
+                _btnUp.targetGraphic = upImg;
+                _btnUp.onClick.AddListener(() => Step(-1));
+            }
+            else
+            {
+                _btnUp = upTr.GetComponent<Button>();
+                _btnUpText = upTr.GetComponentInChildren<TextMeshProUGUI>();
+            }
+
+            // 下矢印ボタン（BtnDown）
+            Transform downTr = transform.Find("BtnDown");
+            if (downTr == null)
+            {
+                var downGo = new GameObject("BtnDown", typeof(RectTransform), typeof(Image), typeof(Button));
+                downGo.transform.SetParent(transform, false);
+                var downRt = downGo.GetComponent<RectTransform>();
+                downRt.anchorMin = new Vector2(0.5f, 0f);
+                downRt.anchorMax = new Vector2(0.5f, 0f);
+                downRt.pivot = new Vector2(0.5f, 0f);
+                downRt.sizeDelta = new Vector2(40f, 18f);
+                downRt.anchoredPosition = new Vector2(0f, 0f);
+
+                var downImg = downGo.GetComponent<Image>();
+                downImg.color = new Color(0f, 0f, 0f, 0.01f);
+
+                var downTxtGo = new GameObject("ArrowText", typeof(RectTransform), typeof(TextMeshProUGUI));
+                downTxtGo.transform.SetParent(downGo.transform, false);
+                var downTxtRt = downTxtGo.GetComponent<RectTransform>();
+                downTxtRt.anchorMin = Vector2.zero;
+                downTxtRt.anchorMax = Vector2.one;
+                downTxtRt.sizeDelta = Vector2.zero;
+
+                _btnDownText = downTxtGo.GetComponent<TextMeshProUGUI>();
+                _btnDownText.text = "▼";
+                _btnDownText.fontSize = 12;
+                _btnDownText.alignment = TextAlignmentOptions.Center;
+                _btnDownText.color = FuturisticUITheme.CyanGlow;
+                _btnDownText.raycastTarget = false;
+                if (fontAsset != null) _btnDownText.font = fontAsset;
+
+                _btnDown = downGo.GetComponent<Button>();
+                _btnDown.targetGraphic = downImg;
+                _btnDown.onClick.AddListener(() => Step(1));
+            }
+            else
+            {
+                _btnDown = downTr.GetComponent<Button>();
+                _btnDownText = downTr.GetComponentInChildren<TextMeshProUGUI>();
+            }
+
+            UpdateItemDisplays();
+        }
+
+        private void ApplyFont(TMP_FontAsset font)
+        {
+            if (font == null) return;
+            if (_headerText != null) _headerText.font = font;
+            if (_btnUpText != null) _btnUpText.font = font;
+            if (_btnDownText != null) _btnDownText.font = font;
+            foreach (var t in _itemTexts)
+            {
+                if (t != null) t.font = font;
+            }
+        }
+
+        private TMP_FontAsset ResolveFontAsset()
+        {
+            if (targetDropdown != null && targetDropdown.captionText != null && targetDropdown.captionText.font != null)
+                return targetDropdown.captionText.font;
+            if (targetDropdown != null && targetDropdown.itemText != null && targetDropdown.itemText.font != null)
+                return targetDropdown.itemText.font;
+
+            // シーン内の既存 TMP_Text から取得
+            var anyTmp = FindObjectsOfType<TextMeshProUGUI>(true);
+            foreach (var t in anyTmp)
+            {
+                if (t.font != null && t.font.name.Contains("NotoSans"))
+                    return t.font;
+            }
+            if (anyTmp.Length > 0 && anyTmp[0].font != null)
+                return anyTmp[0].font;
+
+            return TMP_Settings.defaultFontAsset;
         }
     }
 }
