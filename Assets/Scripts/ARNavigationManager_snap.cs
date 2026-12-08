@@ -21,12 +21,18 @@ public class ARNavigationManager_snap : MonoBehaviour
     public GameObject LineObject; // LineRendererを持つGameObject
     [Tooltip("目的地（ゴール）に配置する巨大キャットタワー等のプレハブ")]
     public GameObject DestinationPrefab;
-    [Tooltip("目的地オブジェクトのスケール倍率（タワーPrefab原寸は高さ10m。1.0で高さ10m）")]
-    public float DestinationScale = 1.0f;
+    [Tooltip("目的地オブジェクトのスケール倍率（LandmarkUFO は 3.0 を推奨）")]
+    public float DestinationScale = 3.0f;
     [Tooltip("farClipPlaneより遠くにある時に、見かけの大きさを維持したまま手前（farClipPlaneの内側）に投影表示するか")]
     public bool KeepDestinationVisibleBeyondFarClip = true;
     [Tooltip("目的地オブジェクトの最低浮上オフセット（m）。地面（アスファルト）に埋もれるのを防ぐ")]
     public float DestinationElevationOffset = 0.5f;
+    [Tooltip("ランドマークUFOを目的地の地面から浮かせる高さ（m）。上空35mに固定")]
+    public float LandmarkAltitude = 35.0f;
+
+    [Header("Arrival Sequence")]
+    [Tooltip("到着時にガイドUFOがランドマークUFOへ吸い込まれるまでの時間（秒）")]
+    public float ArrivalSuctionDuration = 2.5f;
 
     [Header("Destination Debug & Verification")]
     [Tooltip("テスト用: カメラ前方（DebugTowerDistance m先）にテストタワーを強制表示して外観・光柱を確認する")]
@@ -133,7 +139,10 @@ public class ARNavigationManager_snap : MonoBehaviour
     private ARGeospatialAnchor _currentLocationAnchor; // 現在地を示すアンカーを保持する変数
     private GameObject _currentLocationCharacter; // 現在地に配置された初期キャラクターオブジェクト
     private ARGeospatialAnchor _destinationAnchor; // 目的地を示すアンカー
-    private GameObject _destinationObject; // 目的地に配置されたオブジェクト（巨大キャットタワー等）
+    private GameObject _destinationObject; // 目的地に配置されたオブジェクト（ランドマークUFO等）
+    private UFOFloatController _ufoController; // ガイドUFOの演出コントローラ（信号待ち演出用）
+    private bool _isPlayingArrivalSequence = false;
+    private Coroutine _arrivalCoroutine;
     private LatLng _destinationLatLng; // 目的地の緯度・経度・PLATEAU標高（遠方でアンカー未解決時の計算用）
     private bool _hasDestinationLatLng = false;
     // 画面外ガイド・テレメトリ変数（無効化中）
@@ -1083,6 +1092,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             // 横断ゾーンと横断フラグをリセット（新ルート確定時）
             _crossingZonesDirty  = true;
             _crossingStopActive  = false;
+            if (_ufoController != null) _ufoController.isWaiting = false;
             _crossingGraceActive = false;
             _crossingLagPaused   = false;
             _cachedCrossingDist  = float.MaxValue;
@@ -2193,7 +2203,8 @@ public class ARNavigationManager_snap : MonoBehaviour
         if (!hasValidPos) return;
 
         // 地面オフセットと浮上オフセット（アスファルト下への潜り込み防止）
-        truePos.y += DestinationElevationOffset;
+        // ランドマークUFOは目的地の上空（既定35m）に配置する
+        truePos.y += LandmarkAltitude;
 
         // カメラからの水平距離に応じた局所地面オフセットをブレンド
         if (cam != null)
@@ -3006,8 +3017,67 @@ public class ARNavigationManager_snap : MonoBehaviour
     /// <summary>
     /// 移動開始ボタンクリック
     /// </summary>
+    /// <summary>
+    /// 到着演出：ガイドUFOがランドマークUFOへ向かって飛び込み、吸い込まれて消える。
+    /// ランドマークは毎フレーム位置が補正されるため、ターゲット座標は毎フレーム取得し直す。
+    /// </summary>
+    private IEnumerator PlayArrivalSequence()
+    {
+        _isPlayingArrivalSequence = true;
+        _isMoving = false; // 通常移動を停止
+        _characterVelocity = Vector3.zero;
+        if (_ufoController != null) _ufoController.isWaiting = false;
+        if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
+            _movingAnimator.SetBool("IsWalking", false);
+
+        if (_movingPrefab != null)
+        {
+            Vector3 startPos = _movingPrefab.transform.position;
+            Vector3 fallbackTarget = startPos + Vector3.up * LandmarkAltitude;
+            float duration = Mathf.Max(0.1f, ArrivalSuctionDuration);
+            float elapsed = 0f;
+
+            SetStatusText("目的地に到着します…");
+
+            while (elapsed < duration)
+            {
+                if (_movingPrefab == null) break; // リルート等で破棄された場合
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / duration);
+                float eased = t * t; // Ease In：ゆっくり加速して最後は急激に吸い込まれる
+
+                // ランドマークUFOの中心座標（未解決の場合は現在位置から上方へフォールバック）
+                Vector3 targetPos = _destinationObject != null
+                    ? _destinationObject.transform.position
+                    : fallbackTarget;
+
+                _movingPrefab.transform.position = Vector3.Lerp(startPos, targetPos, eased);
+
+                float scale = Mathf.Lerp(Mathf.Max(0.1f, CharacterScale), 0f, eased);
+                _movingPrefab.transform.localScale = Vector3.one * scale;
+
+                yield return null;
+            }
+
+            if (_movingPrefab != null)
+            {
+                Destroy(_movingPrefab);
+                _movingPrefab = null;
+            }
+        }
+
+        _ufoController = null;
+        CloseFitLog(); // フィッティングログ終了
+        StartMovementButton.interactable = true;
+        SetStatusText("目的地に到着しました！");
+        _isPlayingArrivalSequence = false;
+        _arrivalCoroutine = null;
+    }
+
     private void OnStartMovementClick()
     {
+        if (_isPlayingArrivalSequence) return; // 到着演出中は再開不可
+
         if (_routeAnchors == null || _routeAnchors.Count < 2)
         {
             SetStatusText("移動用のルートが準備されていません。");
@@ -3113,6 +3183,10 @@ public class ARNavigationManager_snap : MonoBehaviour
             {
                 Debug.Log($"[Movement]   - Renderer: {renderer.gameObject.name}, Enabled: {renderer.enabled}, Active: {renderer.gameObject.activeSelf}");
             }
+
+            // UFO演出コントローラ取得（信号待ち演出用）
+            _ufoController = _movingPrefab.GetComponentInChildren<UFOFloatController>();
+            if (_ufoController != null) _ufoController.isWaiting = false;
 
             // Animator取得（子階層も検索）
             _movingAnimator = _movingPrefab.GetComponentInChildren<Animator>();
@@ -3239,6 +3313,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             {
                 // ユーザーがキャラと同じ進行度に到達 → 横断開始（グレース開始）
                 _crossingStopActive  = false;
+                if (_ufoController != null) _ufoController.isWaiting = false; // 信号待ち演出終了
                 _crossingGraceActive = true;
                 _characterVelocity   = Vector3.zero;
                 if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
@@ -3363,6 +3438,7 @@ public class ARNavigationManager_snap : MonoBehaviour
             {
                 // 横断ポイントで停止
                 _crossingStopActive = true;
+                if (_ufoController != null) _ufoController.isWaiting = true; // 信号待ち演出（ホバリング＋Ease In-Out回転）
                 _crossingStopProgress = _currentRouteProgress;
                 _characterVelocity = Vector3.zero;
                 if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
@@ -3512,19 +3588,13 @@ public class ARNavigationManager_snap : MonoBehaviour
             _movingPrefab.transform.position = currentRoutePoints[currentRoutePoints.Count - 1];
             _characterVelocity = Vector3.zero;
             
-            // 移動停止
-            _isMoving = false;
-            CloseFitLog(); // フィッティングログ終了
-            
-            // アニメーション停止
-            if (_movingAnimator != null && _movingAnimator.runtimeAnimatorController != null)
-            {
-                _movingAnimator.SetBool("IsWalking", false);
-            }
-            
-            StartMovementButton.interactable = true;
-            SetStatusText("目的地に到着しました！");
+            // 到着演出（ガイドUFOがランドマークUFOに吸い込まれる）を開始。
+            // PlayArrivalSequence 内で _isMoving=false / ログ終了 / ボタン復帰 / ステータス更新を行う
             Debug.Log("[Movement] Destination reached");
+            if (!_isPlayingArrivalSequence)
+            {
+                _arrivalCoroutine = StartCoroutine(PlayArrivalSequence());
+            }
             return;
         }
         

@@ -1,5 +1,9 @@
 using UnityEngine;
 
+/// <summary>
+/// UFOの浮遊・回転・発光パルスに加え、
+/// 歩行中の「光の尾（速度連動）」と信号待ち中の「ホバリング＋Ease In-Out 回転」を制御する。
+/// </summary>
 [DefaultExecutionOrder(-10)]
 public class UFOFloatController : MonoBehaviour
 {
@@ -12,7 +16,7 @@ public class UFOFloatController : MonoBehaviour
     public float floatPeriod    = 2.5f;
 
     [Header("回転設定")]
-    [Tooltip("Y軸回転速度（度/秒）")]
+    [Tooltip("Y軸回転速度（度/秒）。歩行中のデフォルト速度")]
     public float spinSpeed      = 45f;
 
     [Header("発光エフェクト")]
@@ -23,6 +27,31 @@ public class UFOFloatController : MonoBehaviour
     [Tooltip("発光強度の変動幅（HDR intensity）")]
     public float emitIntensity  = 1.5f;
 
+    [Header("光の尾設定")]
+    [Tooltip("未設定の場合は子オブジェクトから TrailRenderer を探し、無ければ自動生成する")]
+    public TrailRenderer trailRenderer;
+    [Tooltip("trailRenderer が無い場合に自動生成するか")]
+    public bool autoCreateTrail = false;
+    [Tooltip("最大速度（m/s）。この値でTrail輝度が100%になる")]
+    public float maxSpeedForTrail = 2.0f;
+    [Tooltip("Trailの最大輝度（アルファ）")]
+    public float trailMaxAlpha    = 0.9f;
+    [Tooltip("停止時のTrail幅（m）")]
+    public float trailMinWidth    = 0.05f;
+    [Tooltip("最大速度時のTrail幅（m）")]
+    public float trailMaxWidth    = 0.3f;
+    [Tooltip("Trailの色（アルファは速度連動で上書き）")]
+    public Color trailColor       = new Color(0.533f, 0.8f, 1f, 1f); // #88CCFF
+
+    [Header("信号待ち設定")]
+    [Tooltip("回転最大速度（度/秒）")]
+    public float waitSpinMax    = 120f;
+    [Tooltip("回転周期（秒）。この間隔で 遅→速→遅 を繰り返す")]
+    public float waitSpinPeriod = 3.0f;
+
+    /// <summary>横断停止中（信号待ち）かどうか。ARNavigationManager_snap から設定される。</summary>
+    [HideInInspector] public bool isWaiting = false;
+
     private Renderer _rend;
     private Material _mat; // インスタンスコピー
     private float    _appliedYOffset = 0f;
@@ -30,27 +59,96 @@ public class UFOFloatController : MonoBehaviour
     private float    _appliedSpin    = 0f;
     private bool     _hasApplied     = false;
 
+    private Vector3  _prevPosition;
+    private bool     _hasPrevPosition = false;
+    private bool     _prevWaiting     = false;
+    private float    _waitTimer       = 0f;
+
     void Start()
     {
         // 子階層に "UFOLights" や発光用Rendererがあれば優先、なければ最初のRendererを取得
         Renderer[] renderers = GetComponentsInChildren<Renderer>();
         foreach (var r in renderers)
         {
+            if (r is TrailRenderer) continue;
             if (r.gameObject.name.Contains("Light") || r.gameObject.name.Contains("Emit") || r.gameObject.name.Contains("Core"))
             {
                 _rend = r;
                 break;
             }
         }
-        if (_rend == null && renderers.Length > 0)
+        if (_rend == null)
         {
-            _rend = renderers[0];
+            foreach (var r in renderers)
+            {
+                if (r is TrailRenderer) continue;
+                _rend = r;
+                break;
+            }
         }
 
         if (_rend != null && emitMatIndex >= 0 && emitMatIndex < _rend.materials.Length)
         {
             _mat = _rend.materials[emitMatIndex]; // 自動でインスタンス化
             _mat.EnableKeyword("_EMISSION");
+        }
+
+        SetupTrail();
+        ConfigureOcclusion();
+    }
+
+    /// <summary>
+    /// TrailRenderer を取得（無ければ必要に応じて自動生成）して初期化
+    /// </summary>
+    private void SetupTrail()
+    {
+        if (trailRenderer == null)
+            trailRenderer = GetComponentInChildren<TrailRenderer>();
+
+        if (trailRenderer == null && autoCreateTrail)
+        {
+            var go = new GameObject("UFO_Trail");
+            go.transform.SetParent(transform, false);
+            trailRenderer = go.AddComponent<TrailRenderer>();
+
+            Shader sh = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+            if (sh == null) sh = Shader.Find("Sprites/Default");
+            if (sh != null) trailRenderer.material = new Material(sh);
+        }
+
+        if (trailRenderer == null) return;
+
+        trailRenderer.time              = 0.4f;
+        trailRenderer.minVertexDistance = 0.05f;
+        trailRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        trailRenderer.receiveShadows    = false;
+        trailRenderer.startWidth        = trailMinWidth;
+        trailRenderer.endWidth          = 0f;
+        trailRenderer.startColor        = new Color(trailColor.r, trailColor.g, trailColor.b, 0f);
+        trailRenderer.endColor          = new Color(trailColor.r, trailColor.g, trailColor.b, 0f);
+        trailRenderer.Clear();
+    }
+
+    /// <summary>
+    /// 全マテリアルに対してDepth Occlusion関連プロパティを有効化（対応シェーダーのみ）
+    /// </summary>
+    private void ConfigureOcclusion()
+    {
+        var block = new MaterialPropertyBlock();
+        foreach (var r in GetComponentsInChildren<Renderer>())
+        {
+            if (r is TrailRenderer) continue;
+            var shared = r.sharedMaterials;
+            bool hasProp = false;
+            for (int i = 0; i < shared.Length; i++)
+            {
+                if (shared[i] != null && shared[i].HasProperty("_OcclusionStrength")) { hasProp = true; break; }
+            }
+            if (!hasProp) continue;
+
+            r.GetPropertyBlock(block);
+            block.SetFloat("_OcclusionStrength", 1.0f);
+            r.SetPropertyBlock(block);
         }
     }
 
@@ -68,7 +166,11 @@ public class UFOFloatController : MonoBehaviour
 
     void LateUpdate()
     {
-        float t = Time.time;
+        float t  = Time.time;
+        float dt = Time.deltaTime;
+
+        // ── 光の尾（視覚オフセット加算前の「実移動位置」から速度を算出） ──
+        UpdateTrail(dt);
 
         // ── 上下浮遊（基準浮遊高さ + サイン波） ──
         float period = Mathf.Max(0.1f, floatPeriod);
@@ -77,7 +179,21 @@ public class UFOFloatController : MonoBehaviour
         _appliedYOffset = yOffset;
 
         // ── Y軸スピン ──
-        _spinAngle = (_spinAngle + spinSpeed * Time.deltaTime) % 360f;
+        float spin = spinSpeed; // 歩行中はデフォルト速度
+        if (isWaiting)
+        {
+            if (!_prevWaiting) _waitTimer = 0f; // 待機開始時は「ゆっくり」から始める
+            _waitTimer += dt;
+
+            // Sineの半波で 0→1→0 を waitSpinPeriod 秒周期で繰り返す（Ease In-Out）
+            float p = Mathf.Max(0.1f, waitSpinPeriod);
+            float phase = (_waitTimer % p) / p; // 0≤phase<1
+            float eased = Mathf.Sin(phase * Mathf.PI);
+            spin = eased * waitSpinMax;
+        }
+        _prevWaiting = isWaiting;
+
+        _spinAngle = (_spinAngle + spin * dt) % 360f;
         transform.Rotate(Vector3.up, _spinAngle, Space.Self);
         _appliedSpin = _spinAngle;
         _hasApplied  = true;
@@ -89,6 +205,33 @@ public class UFOFloatController : MonoBehaviour
             Color hdrColor = emitColor * (emitIntensity * Mathf.Lerp(0.3f, 1.0f, pulse));
             _mat.SetColor("_EmissionColor", hdrColor);
         }
+    }
+
+    /// <summary>
+    /// 移動速度が高いほどTrailの幅と輝度を増す。停止中・信号待ち中は消える。
+    /// </summary>
+    private void UpdateTrail(float dt)
+    {
+        Vector3 pos = transform.position;
+        float speed = 0f;
+        if (_hasPrevPosition && dt > 0.0001f)
+            speed = Vector3.Distance(pos, _prevPosition) / dt;
+        _prevPosition    = pos;
+        _hasPrevPosition = true;
+
+        if (trailRenderer == null) return;
+
+        float ratio = Mathf.Clamp01(speed / Mathf.Max(0.01f, maxSpeedForTrail));
+
+        trailRenderer.startWidth = Mathf.Lerp(trailMinWidth, trailMaxWidth, ratio);
+
+        var col = trailColor;
+        col.a = Mathf.Lerp(0f, trailMaxAlpha, ratio);
+        trailRenderer.startColor = col;
+
+        var colEnd = trailColor;
+        colEnd.a = 0f;
+        trailRenderer.endColor = colEnd;
     }
 
     void OnDestroy()
