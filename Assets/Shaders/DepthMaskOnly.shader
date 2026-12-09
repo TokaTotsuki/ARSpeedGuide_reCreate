@@ -9,7 +9,7 @@ Shader "ARSpeedGuide/DepthMaskOnly"
         ColorMask 0
         ZWrite On
         ZTest LEqual
-        Cull Off
+        Cull Back
 
         Pass
         {

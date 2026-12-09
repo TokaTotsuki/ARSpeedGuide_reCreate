@@ -32,14 +32,16 @@ public class UFOFloatController : MonoBehaviour
     public TrailRenderer trailRenderer;
     [Tooltip("trailRenderer が無い場合に自動生成するか")]
     public bool autoCreateTrail = false;
+    [Tooltip("光の尾の持続時間（秒）。1.2秒で歩行時に約1.4mの尾を引く")]
+    public float trailTime        = 1.2f;
     [Tooltip("最大速度（m/s）。この値でTrail輝度が100%になる")]
     public float maxSpeedForTrail = 2.0f;
     [Tooltip("Trailの最大輝度（アルファ）")]
     public float trailMaxAlpha    = 0.9f;
     [Tooltip("停止時のTrail幅（m）")]
-    public float trailMinWidth    = 0.05f;
+    public float trailMinWidth    = 0.08f;
     [Tooltip("最大速度時のTrail幅（m）")]
-    public float trailMaxWidth    = 0.3f;
+    public float trailMaxWidth    = 0.45f;
     [Tooltip("Trailの色（アルファは速度連動で上書き）")]
     public Color trailColor       = new Color(0.533f, 0.8f, 1f, 1f); // #88CCFF
 
@@ -63,6 +65,9 @@ public class UFOFloatController : MonoBehaviour
     private bool     _hasPrevPosition = false;
     private bool     _prevWaiting     = false;
     private float    _waitTimer       = 0f;
+    private Gradient _trailGradient;
+    private GradientColorKey[] _trailColorKeys;
+    private GradientAlphaKey[] _trailAlphaKeys;
 
     void Start()
     {
@@ -98,34 +103,63 @@ public class UFOFloatController : MonoBehaviour
     }
 
     /// <summary>
-    /// TrailRenderer を取得（無ければ必要に応じて自動生成）して初期化
+    /// TrailRenderer を取得（無ければ必要に応じて自動生成）して初期化。
+    /// Built-in RP 環境で誤って URP シェーダーが付いていた場合も自動で互換シェーダーへ差し替える。
     /// </summary>
     private void SetupTrail()
     {
         if (trailRenderer == null)
             trailRenderer = GetComponentInChildren<TrailRenderer>();
 
+        bool isSRP = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null;
+
         if (trailRenderer == null && autoCreateTrail)
         {
             var go = new GameObject("UFO_Trail");
             go.transform.SetParent(transform, false);
             trailRenderer = go.AddComponent<TrailRenderer>();
-
-            Shader sh = Shader.Find("Universal Render Pipeline/Particles/Unlit");
-            if (sh == null) sh = Shader.Find("Sprites/Default");
-            if (sh != null) trailRenderer.material = new Material(sh);
         }
 
         if (trailRenderer == null) return;
 
-        trailRenderer.time              = 0.4f;
+        // マテリアル未設定、または Built-in RP に URP シェーダーが割り当たっている場合は差し替える
+        bool needsFixMat = trailRenderer.sharedMaterial == null
+            || trailRenderer.sharedMaterial.shader == null
+            || (!isSRP && trailRenderer.sharedMaterial.shader.name.Contains("Universal"));
+        if (needsFixMat)
+        {
+            Shader sh = isSRP
+                ? (Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default"))
+                : (Shader.Find("Legacy Shaders/Particles/Additive") ?? Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default"));
+            if (sh != null)
+            {
+                var mat = new Material(sh);
+                if (mat.HasProperty("_TintColor")) mat.SetColor("_TintColor", Color.white);
+                if (mat.HasProperty("_Color"))     mat.SetColor("_Color", Color.white);
+                trailRenderer.material = mat;
+            }
+        }
+
+        trailRenderer.time              = trailTime;
         trailRenderer.minVertexDistance = 0.05f;
         trailRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         trailRenderer.receiveShadows    = false;
         trailRenderer.startWidth        = trailMinWidth;
         trailRenderer.endWidth          = 0f;
-        trailRenderer.startColor        = new Color(trailColor.r, trailColor.g, trailColor.b, 0f);
-        trailRenderer.endColor          = new Color(trailColor.r, trailColor.g, trailColor.b, 0f);
+
+        _trailGradient  = new Gradient();
+        _trailColorKeys = new[]
+        {
+            new GradientColorKey(trailColor, 0f),
+            new GradientColorKey(trailColor, 1f)
+        };
+        _trailAlphaKeys = new[]
+        {
+            new GradientAlphaKey(0f, 0f),
+            new GradientAlphaKey(0f, 1f)
+        };
+        _trailGradient.SetKeys(_trailColorKeys, _trailAlphaKeys);
+        trailRenderer.colorGradient = _trailGradient;
         trailRenderer.Clear();
     }
 
@@ -224,14 +258,26 @@ public class UFOFloatController : MonoBehaviour
         float ratio = Mathf.Clamp01(speed / Mathf.Max(0.01f, maxSpeedForTrail));
 
         trailRenderer.startWidth = Mathf.Lerp(trailMinWidth, trailMaxWidth, ratio);
+        trailRenderer.endWidth   = 0f;
 
-        var col = trailColor;
-        col.a = Mathf.Lerp(0f, trailMaxAlpha, ratio);
-        trailRenderer.startColor = col;
+        float headAlpha = Mathf.Lerp(0f, trailMaxAlpha, ratio);
+        if (_trailGradient != null && _trailAlphaKeys != null)
+        {
+            _trailAlphaKeys[0].alpha = headAlpha;
+            _trailAlphaKeys[1].alpha = 0f;
+            _trailGradient.SetKeys(_trailColorKeys, _trailAlphaKeys);
+            trailRenderer.colorGradient = _trailGradient;
+        }
+        else
+        {
+            var col = trailColor;
+            col.a = headAlpha;
+            trailRenderer.startColor = col;
 
-        var colEnd = trailColor;
-        colEnd.a = 0f;
-        trailRenderer.endColor = colEnd;
+            var colEnd = trailColor;
+            colEnd.a = 0f;
+            trailRenderer.endColor = colEnd;
+        }
     }
 
     void OnDestroy()

@@ -21,8 +21,8 @@ public class ARNavigationManager_snap : MonoBehaviour
     public GameObject LineObject; // LineRendererを持つGameObject
     [Tooltip("目的地（ゴール）に配置する巨大キャットタワー等のプレハブ")]
     public GameObject DestinationPrefab;
-    [Tooltip("目的地オブジェクトのスケール倍率（LandmarkUFO は 3.0 を推奨）")]
-    public float DestinationScale = 3.0f;
+    [Tooltip("目的地オブジェクトのスケール倍率（LandmarkUFO は 1.0 で実寸＝UFO幅約6m・光柱高さ35m）")]
+    public float DestinationScale = 1.0f;
     [Tooltip("farClipPlaneより遠くにある時に、見かけの大きさを維持したまま手前（farClipPlaneの内側）に投影表示するか")]
     public bool KeepDestinationVisibleBeyondFarClip = true;
     [Tooltip("目的地オブジェクトの最低浮上オフセット（m）。地面（アスファルト）に埋もれるのを防ぐ")]
@@ -2203,8 +2203,9 @@ public class ARNavigationManager_snap : MonoBehaviour
         if (!hasValidPos) return;
 
         // 地面オフセットと浮上オフセット（アスファルト下への潜り込み防止）
-        // ランドマークUFOは目的地の上空（既定35m）に配置する
-        truePos.y += LandmarkAltitude;
+        // ※ランドマークUFO本体の上空35m配置は Prefab 内部（UFO_Float の localPosition.y）で行うため、
+        //   ルート原点は目的地の地面位置に維持し、遠方投影時の方向ズレ・手前ズレを防ぐ
+        truePos.y += DestinationElevationOffset;
 
         // カメラからの水平距離に応じた局所地面オフセットをブレンド
         if (cam != null)
@@ -2230,10 +2231,9 @@ public class ARNavigationManager_snap : MonoBehaviour
         Vector3 toDest = truePos - camPos;
         float dist     = toDest.magnitude;
 
-        // ★15mより遠い場合は「視線上の12m先（オクルージョンに隠れにくい距離）」に引き寄せて投影
-        // さらに400m先でもランドマークとしてしっかり目視できるよう最小見かけスケール（実距離120m相当）を保証
-        const float LandmarkProjectDist = 12.0f;
-        float maxRenderDist = Mathf.Min(LandmarkProjectDist, cam.farClipPlane * 0.75f);
+        // ★farClipPlane(50m)より遠い場合のみ、視線上の farClipPlane * 0.75 (37.5m先) に縮尺補正して投影
+        //   37.5m以内は実座標そのまま配置することで「手前に寄って見える」違和感を防ぐ
+        float maxRenderDist = Mathf.Max(12.0f, cam.farClipPlane * 0.75f);
 
         Vector3 renderPos;
         Vector3 renderScale;
@@ -2241,7 +2241,7 @@ public class ARNavigationManager_snap : MonoBehaviour
         if (dist > maxRenderDist)
         {
             float posRatio   = maxRenderDist / dist;
-            float effectiveDistForScale = Mathf.Min(dist, 120.0f);
+            float effectiveDistForScale = Mathf.Min(dist, 150.0f);
             float scaleRatio = maxRenderDist / effectiveDistForScale;
 
             renderPos = camPos + toDest * posRatio;
@@ -2335,11 +2335,12 @@ public class ARNavigationManager_snap : MonoBehaviour
         emission.enabled = false;
 
         // --- Renderer: Billboard（常にカメラを向く） ---
-        // URP プロジェクトでは "Particles/Standard Unlit" が存在しないため
-        // URP 用シェーダーを優先的に使用し、見つからなければフォールバックする
-        Shader dotShader = Shader.Find("Universal Render Pipeline/Particles/Unlit");
-        if (dotShader == null) dotShader = Shader.Find("Particles/Standard Unlit");
-        if (dotShader == null) dotShader = Shader.Find("Unlit/Color");
+        // アクティブなレンダーパイプライン（Built-in RP / URP）に応じて適切なシェーダーを選択する
+        // （Built-in RP で URP シェーダーを使うとピンク（マゼンタ）化するため厳密に分岐）
+        bool isSRP = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null;
+        Shader dotShader = isSRP
+            ? (Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default"))
+            : (Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color"));
         if (dotShader == null)
         {
             Debug.LogError("[RouteDots] パーティクル用シェーダーが見つかりません！");
@@ -2347,9 +2348,11 @@ public class ARNavigationManager_snap : MonoBehaviour
         }
 
         _dotMaterial = new Material(dotShader);
-        _dotMaterial.color = DotColor;
+        // 頂点カラー（emitParams.startColor）で通常区間・横断区間を色分けするためベースは白にする
+        // （Unlit/Color のみ頂点カラー非対応なので DotColor を設定）
+        _dotMaterial.color = (dotShader.name == "Unlit/Color") ? DotColor : Color.white;
         // URP Particles/Unlit は Surface Type = Transparent が必要
-        if (dotShader.name.Contains("Universal"))
+        if (isSRP && dotShader.name.Contains("Universal"))
         {
             _dotMaterial.SetFloat("_Surface", 1); // Transparent
             _dotMaterial.SetFloat("_Blend", 0);   // Alpha
@@ -2837,7 +2840,9 @@ public class ARNavigationManager_snap : MonoBehaviour
 
         if (_dotMaterial != null)
         {
-            _dotMaterial.color = DotColor;
+            _dotMaterial.color = (_dotMaterial.shader != null && _dotMaterial.shader.name == "Unlit/Color")
+                ? DotColor
+                : Color.white;
         }
 
         if (_routeParticleSystem != null)
@@ -3046,10 +3051,15 @@ public class ARNavigationManager_snap : MonoBehaviour
                 float t = Mathf.Clamp01(elapsed / duration);
                 float eased = t * t; // Ease In：ゆっくり加速して最後は急激に吸い込まれる
 
-                // ランドマークUFOの中心座標（未解決の場合は現在位置から上方へフォールバック）
-                Vector3 targetPos = _destinationObject != null
-                    ? _destinationObject.transform.position
-                    : fallbackTarget;
+                // ランドマークUFOの中心座標（UFO_Float 子オブジェクトがあればその位置、無ければ上空35m）
+                Vector3 targetPos = fallbackTarget;
+                if (_destinationObject != null)
+                {
+                    Transform ufoNode = _destinationObject.transform.Find("UFO_Float");
+                    targetPos = ufoNode != null
+                        ? ufoNode.position
+                        : _destinationObject.transform.position + Vector3.up * (LandmarkAltitude * _destinationObject.transform.localScale.y);
+                }
 
                 _movingPrefab.transform.position = Vector3.Lerp(startPos, targetPos, eased);
 

@@ -19,8 +19,8 @@ public static class LandmarkUFOSetupUtility
     private const string LandmarkPrefabPath = "Assets/Prefabs/LandmarkUFO.prefab";
     private const string FbxPath          = "Assets/Models/UFO/UFO_Low_Poly.fbx";
 
-    /// <summary>DestinationScale（LandmarkUFO の想定スケール）。光柱を実寸35mにするための逆算に使う。</summary>
-    private const float AssumedDestinationScale = 3.0f;
+    /// <summary>DestinationScale（1.0で実寸：UFO幅約6m、光柱高さ35m・幅3m）。</summary>
+    private const float AssumedDestinationScale = 1.0f;
     private const float LandmarkAltitude        = 35.0f;
     private const float PillarWidthMeters       = 3.0f;
 
@@ -53,10 +53,11 @@ public static class LandmarkUFOSetupUtility
 
     private static Material CreateOrUpdateTrailMaterial()
     {
-        // URP では Built-in の Particles/Additive がピンクになるため URP Particles/Unlit を使用
-        Shader sh = Shader.Find("Universal Render Pipeline/Particles/Unlit")
-                    ?? Shader.Find("Legacy Shaders/Particles/Additive")
-                    ?? Shader.Find("Sprites/Default");
+        // アクティブなレンダーパイプラインに応じてシェーダーを選択（Built-in RP に URP シェーダーを入れるとピンク化するため厳密に分岐）
+        bool isSRP = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null;
+        Shader sh = isSRP
+            ? (Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default"))
+            : (Shader.Find("Legacy Shaders/Particles/Additive") ?? Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default"));
 
         Material mat = AssetDatabase.LoadAssetAtPath<Material>(TrailMatPath);
         if (mat == null)
@@ -69,7 +70,7 @@ public static class LandmarkUFOSetupUtility
             mat.shader = sh;
         }
 
-        if (sh.name.Contains("Universal"))
+        if (isSRP && sh.name.Contains("Universal"))
         {
             mat.SetFloat("_Surface", 1f);      // Transparent
             mat.SetFloat("_Blend", 2f);        // Additive
@@ -80,6 +81,7 @@ public static class LandmarkUFOSetupUtility
             mat.renderQueue = 3000;
             mat.SetOverrideTag("RenderType", "Transparent");
         }
+        if (mat.HasProperty("_TintColor")) mat.SetColor("_TintColor", Color.white);
         if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
         if (mat.HasProperty("_Color"))     mat.SetColor("_Color", Color.white);
 
@@ -143,9 +145,9 @@ public static class LandmarkUFOSetupUtility
                 trail = trailTr.GetComponent<TrailRenderer>() ?? trailTr.gameObject.AddComponent<TrailRenderer>();
             }
 
-            trail.time              = 0.4f;
+            trail.time              = 1.2f;
             trail.minVertexDistance = 0.05f;
-            trail.startWidth        = 0.05f;
+            trail.startWidth        = 0.08f;
             trail.endWidth          = 0f;
             trail.alignment         = LineAlignment.View;
             trail.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -160,8 +162,11 @@ public static class LandmarkUFOSetupUtility
             trail.colorGradient = grad;
 
             ctrl.trailRenderer     = trail;
+            ctrl.trailTime         = 1.2f;
             ctrl.maxSpeedForTrail  = 2.0f;
             ctrl.trailMaxAlpha     = 0.9f;
+            ctrl.trailMinWidth     = 0.08f;
+            ctrl.trailMaxWidth     = 0.45f;
             ctrl.waitSpinMax       = 120f;
             ctrl.waitSpinPeriod    = 3.0f;
 
@@ -192,11 +197,13 @@ public static class LandmarkUFOSetupUtility
 
         GameObject root = new GameObject("LandmarkUFO");
 
-        // UFO_Float（浮遊・回転・発光パルス）
+        // ルートは地面原点（y=0）。UFO本体は子オブジェクト UFO_Float で上空35mに配置する。
+        // （ルートを地面原点にすることで、遠方投影の方向・接地位置が従来と完全一致する）
         GameObject floatGo = new GameObject("UFO_Float");
         floatGo.transform.SetParent(root.transform, false);
+        floatGo.transform.localPosition = new Vector3(0f, LandmarkAltitude, 0f);
         var ctrl = floatGo.AddComponent<UFOFloatController>();
-        ctrl.hoverHeight    = 0f;     // 高度35mはマネージャ側で与える
+        ctrl.hoverHeight    = 0f;
         ctrl.floatAmplitude = 0.4f;
         ctrl.floatPeriod    = 3.0f;
         ctrl.spinSpeed      = 20f;
@@ -230,10 +237,10 @@ public static class LandmarkUFOSetupUtility
         }
         body.transform.localScale = Vector3.one * 3f;
 
-        // BeaconLight（Point Light）
+        // BeaconLight（Point Light：上空35mのUFO位置）
         GameObject lightGo = new GameObject("BeaconLight");
         lightGo.transform.SetParent(root.transform, false);
-        lightGo.transform.localPosition = Vector3.zero;
+        lightGo.transform.localPosition = new Vector3(0f, LandmarkAltitude, 0f);
         Light ptLight = lightGo.AddComponent<Light>();
         ptLight.type      = LightType.Point;
         ptLight.color     = new Color(0.533f, 0.8f, 1.0f); // #88CCFF
@@ -242,12 +249,10 @@ public static class LandmarkUFOSetupUtility
         ptLight.shadows   = LightShadows.None;
 
         // BeaconPillar（ARBeaconPillar.shader／ZTest Always で遮蔽物越しに常時表示）
-        // ルートは DestinationScale 倍されるため、実寸 高さ35m・幅3m になるよう逆算する
-        float localHeight = LandmarkAltitude / AssumedDestinationScale;
-        float localWidth  = PillarWidthMeters / AssumedDestinationScale;
+        // 地面(y=0)から上空35mのUFOまで真っ直ぐ伸びる（高さ35m・幅3m）
         GameObject pillar = CreatePart(PrimitiveType.Cylinder, "BeaconPillar", root.transform,
-            new Vector3(0f, -localHeight * 0.5f, 0f),
-            new Vector3(localWidth, localHeight * 0.5f, localWidth),
+            new Vector3(0f, LandmarkAltitude * 0.5f, 0f),
+            new Vector3(PillarWidthMeters, LandmarkAltitude * 0.5f, PillarWidthMeters),
             beaconMat);
 
         GameObject saved = PrefabUtility.SaveAsPrefabAsset(root, LandmarkPrefabPath);
@@ -296,12 +301,12 @@ public static class LandmarkUFOSetupUtility
             Debug.LogWarning("[LandmarkUFOSetup] ARNavigationManager_snap がシーンにありません。シーンを開いてから再実行してください。");
         }
 
-        // AROcclusionManager：EnvironmentDepthMode = Best（最高精度）
+        // AROcclusionManager：屋外での深度ノイズによる誤遮蔽を抑えるため Fastest を設定
         var occlusion = Object.FindObjectOfType<AROcclusionManager>();
         if (occlusion != null)
         {
             Undo.RecordObject(occlusion, "Occlusion Depth Mode");
-            occlusion.requestedEnvironmentDepthMode = UnityEngine.XR.ARSubsystems.EnvironmentDepthMode.Best;
+            occlusion.requestedEnvironmentDepthMode = UnityEngine.XR.ARSubsystems.EnvironmentDepthMode.Fastest;
             EditorUtility.SetDirty(occlusion);
         }
         else
@@ -322,8 +327,10 @@ public static class LandmarkUFOSetupUtility
 
         var occluder = origin.GetComponent<StreetscapeOcclusionRenderer>();
         if (occluder == null) occluder = Undo.AddComponent<StreetscapeOcclusionRenderer>(origin.gameObject);
-        occluder.geometryManager = geoMgr;
+        occluder.geometryManager  = geoMgr;
         occluder.occluderMaterial = depthMaskMat;
+        occluder.includeBuildings = true;
+        occluder.includeTerrain   = false; // 地形メッシュの張り出しによる誤遮蔽を防止
         EditorUtility.SetDirty(occluder);
 
         // ARCoreExtensionsConfig の StreetscapeGeometryMode を Enabled に確認

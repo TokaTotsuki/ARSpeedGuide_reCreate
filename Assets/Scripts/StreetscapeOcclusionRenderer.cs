@@ -18,8 +18,11 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
     public Material occluderMaterial;
 
     [Header("対象")]
+    [Tooltip("Streetscape Geometry によるオクルージョンを有効にする（誤遮蔽が出る場合はOFFで切り分け可）")]
+    public bool enableOcclusion  = true;
     public bool includeBuildings = true;
-    public bool includeTerrain   = true;
+    [Tooltip("地形メッシュはVPS高さ誤差で歩道上に張り出しやすいため既定OFF")]
+    public bool includeTerrain   = false;
 
     private readonly Dictionary<TrackableId, GameObject> _objects = new Dictionary<TrackableId, GameObject>();
     private Transform _parent;
@@ -87,7 +90,11 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
 
     private void UpsertGeometry(ARStreetscapeGeometry g)
     {
-        if (g == null || !IsTarget(g)) return;
+        if (g == null || !enableOcclusion || !IsTarget(g))
+        {
+            RemoveGeometry(g);
+            return;
+        }
 
         bool tracking = g.trackingState == TrackingState.Tracking;
 
@@ -97,7 +104,6 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
 
             go = new GameObject($"StreetscapeOccluder_{g.streetscapeGeometryType}_{g.trackableId}");
             go.layer = gameObject.layer;
-            if (_parent != null) go.transform.SetParent(_parent, false);
 
             var mf = go.AddComponent<MeshFilter>();
             var mr = go.AddComponent<MeshRenderer>();
@@ -118,15 +124,8 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
         var r = go.GetComponent<MeshRenderer>();
         if (r != null) r.enabled = tracking;
 
-        if (_parent != null)
-        {
-            go.transform.localPosition = g.pose.position;
-            go.transform.localRotation = g.pose.rotation;
-        }
-        else
-        {
-            go.transform.SetPositionAndRotation(g.pose.position, g.pose.rotation);
-        }
+        // ARStreetscapeGeometry.pose は Unity ワールド空間のポーズなので直接適用する
+        go.transform.SetPositionAndRotation(g.pose.position, g.pose.rotation);
     }
 
     private void RemoveGeometry(ARStreetscapeGeometry g)
