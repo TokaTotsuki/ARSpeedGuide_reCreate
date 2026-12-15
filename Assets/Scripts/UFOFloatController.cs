@@ -65,6 +65,8 @@ public class UFOFloatController : MonoBehaviour
     private bool     _hasPrevPosition = false;
     private bool     _prevWaiting     = false;
     private float    _waitTimer       = 0f;
+    private Vector3  _trailBaseLocalPos = Vector3.zero;
+    private bool     _trailReady      = false;
     private Gradient _trailGradient;
     private GradientColorKey[] _trailColorKeys;
     private GradientAlphaKey[] _trailAlphaKeys;
@@ -160,6 +162,9 @@ public class UFOFloatController : MonoBehaviour
         };
         _trailGradient.SetKeys(_trailColorKeys, _trailAlphaKeys);
         trailRenderer.colorGradient = _trailGradient;
+        _trailBaseLocalPos = trailRenderer.transform.localPosition;
+        _trailReady        = false;
+        trailRenderer.emitting = false; // 初回の浮遊オフセット加算が完了するまで頂点生成を保留
         trailRenderer.Clear();
     }
 
@@ -194,6 +199,15 @@ public class UFOFloatController : MonoBehaviour
         {
             transform.localPosition -= Vector3.up * _appliedYOffset;
             transform.Rotate(Vector3.up, -_appliedSpin, Space.Self);
+
+            // TrailRenderer が Update 中に経路ライン高さ（地面側）の座標をサンプリングして
+            // 尾が下に伸びてしまうのを防ぐため、子オブジェクト側で逆補正してワールド高さを維持する
+            if (trailRenderer != null && trailRenderer.transform != transform)
+            {
+                float scaleY = Mathf.Max(0.001f, transform.localScale.y);
+                trailRenderer.transform.localPosition = _trailBaseLocalPos + Vector3.up * (_appliedYOffset / scaleY);
+            }
+
             _hasApplied = false;
         }
     }
@@ -211,6 +225,18 @@ public class UFOFloatController : MonoBehaviour
         float yOffset = hoverHeight + Mathf.Sin(t * (2f * Mathf.PI / period)) * floatAmplitude;
         transform.localPosition += Vector3.up * yOffset;
         _appliedYOffset = yOffset;
+
+        // 逆補正していた Trail のローカル位置を元に戻す（ワールド高さは滑らかに連続）
+        if (trailRenderer != null && trailRenderer.transform != transform)
+        {
+            trailRenderer.transform.localPosition = _trailBaseLocalPos;
+            if (!_trailReady)
+            {
+                trailRenderer.Clear();
+                trailRenderer.emitting = true;
+                _trailReady = true;
+            }
+        }
 
         // ── Y軸スピン ──
         float spin = spinSpeed; // 歩行中はデフォルト速度

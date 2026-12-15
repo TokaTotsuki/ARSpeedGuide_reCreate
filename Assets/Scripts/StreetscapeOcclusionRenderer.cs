@@ -6,13 +6,16 @@ using UnityEngine.XR.ARSubsystems;
 
 /// <summary>
 /// ARCore Streetscape Geometry（建物・地形の3Dメッシュ）を「深度のみ書き込む」マテリアルで描画し、
-/// ガイドUFO・ランドマークUFOが建物の裏に自然に隠れるようにする（オクルージョン）。
+/// ガイドUFO・ランドマークUFO・光の柱が建物の裏に自然に隠れるようにする（オクルージョン）。
 /// 非対応端末や Geospatial 未トラッキング時はジオメトリが届かないため何も起きない（警告UIも出さない）。
 /// </summary>
 public class StreetscapeOcclusionRenderer : MonoBehaviour
 {
     [Tooltip("未設定の場合はシーンから自動検索する")]
     public ARStreetscapeGeometryManager geometryManager;
+
+    [Tooltip("VPS精度ゲート用（未設定の場合は自動検索）")]
+    public AREarthManager earthManager;
 
     [Tooltip("深度のみ書き込むマテリアル（ARSpeedGuide/DepthMaskOnly）")]
     public Material occluderMaterial;
@@ -24,9 +27,16 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
     [Tooltip("地形メッシュはVPS高さ誤差で歩道上に張り出しやすいため既定OFF")]
     public bool includeTerrain   = false;
 
+    [Header("VPS精度ゲート（ズレ抑制）")]
+    [Tooltip("水平誤差(m)がこの値以下のときのみ建物オクルージョンを有効化（0以下で無制限）")]
+    public float maxHorizontalAccuracy = 15.0f;
+    [Tooltip("方位誤差(度)がこの値以下のときのみ建物オクルージョンを有効化（0以下で無制限）")]
+    public float maxYawAccuracy = 20.0f;
+
     private readonly Dictionary<TrackableId, GameObject> _objects = new Dictionary<TrackableId, GameObject>();
     private Transform _parent;
     private bool _subscribed = false;
+    private bool _vpsGood    = true;
 
     void Start()
     {
@@ -52,12 +62,41 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
         _objects.Clear();
     }
 
+    void Update()
+    {
+        bool vpsGood = CheckVpsAccuracy();
+        if (vpsGood != _vpsGood)
+        {
+            _vpsGood = vpsGood;
+            foreach (var kv in _objects)
+            {
+                if (kv.Value == null) continue;
+                var mr = kv.Value.GetComponent<MeshRenderer>();
+                if (mr != null) mr.enabled = enableOcclusion && _vpsGood;
+            }
+        }
+    }
+
+    private bool CheckVpsAccuracy()
+    {
+        if (!enableOcclusion) return false;
+        if (earthManager == null) earthManager = FindObjectOfType<AREarthManager>();
+        if (earthManager == null) return true;
+        if (earthManager.EarthTrackingState != TrackingState.Tracking) return false;
+
+        var pose = earthManager.CameraGeospatialPose;
+        if (maxHorizontalAccuracy > 0f && pose.HorizontalAccuracy > maxHorizontalAccuracy) return false;
+        if (maxYawAccuracy > 0f && pose.OrientationYawAccuracy > maxYawAccuracy) return false;
+        return true;
+    }
+
     private void TrySubscribe()
     {
         if (_subscribed) return;
 
         if (geometryManager == null) geometryManager = FindObjectOfType<ARStreetscapeGeometryManager>();
         if (geometryManager == null) return;
+        if (earthManager == null) earthManager = FindObjectOfType<AREarthManager>();
 
         if (occluderMaterial == null)
         {
@@ -65,6 +104,7 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
             if (sh != null) occluderMaterial = new Material(sh);
         }
 
+        // ARGeospatialAnchor と同一の座標系（TrackablesParent）を使用
         var origin = FindObjectOfType<XROrigin>();
         _parent = origin != null && origin.TrackablesParent != null ? origin.TrackablesParent : null;
 
@@ -104,6 +144,7 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
 
             go = new GameObject($"StreetscapeOccluder_{g.streetscapeGeometryType}_{g.trackableId}");
             go.layer = gameObject.layer;
+            if (_parent != null) go.transform.SetParent(_parent, false);
 
             var mf = go.AddComponent<MeshFilter>();
             var mr = go.AddComponent<MeshRenderer>();
@@ -122,10 +163,17 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
         }
 
         var r = go.GetComponent<MeshRenderer>();
-        if (r != null) r.enabled = tracking;
+        if (r != null) r.enabled = tracking && _vpsGood;
 
-        // ARStreetscapeGeometry.pose は Unity ワールド空間のポーズなので直接適用する
-        go.transform.SetPositionAndRotation(g.pose.position, g.pose.rotation);
+        if (_parent != null)
+        {
+            go.transform.localPosition = g.pose.position;
+            go.transform.localRotation = g.pose.rotation;
+        }
+        else
+        {
+            go.transform.SetPositionAndRotation(g.pose.position, g.pose.rotation);
+        }
     }
 
     private void RemoveGeometry(ARStreetscapeGeometry g)

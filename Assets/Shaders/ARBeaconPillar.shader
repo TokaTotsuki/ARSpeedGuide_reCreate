@@ -11,7 +11,7 @@ Shader "Custom/ARBeaconPillar"
         Tags { "Queue"="Transparent+500" "RenderType"="Transparent" "IgnoreProjector"="True" }
         Blend SrcAlpha One
         ZWrite Off
-        ZTest Always
+        ZTest LEqual
         Cull Off
 
         Pass
