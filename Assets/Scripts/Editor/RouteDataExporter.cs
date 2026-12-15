@@ -378,9 +378,9 @@ public class RouteDataExporter : EditorWindow
 <script src=""https://unpkg.com/leaflet@1.9.4/dist/leaflet.js""></script>
 <style>
   body{{margin:0;font-family:sans-serif}}
-  #map{{height:100vh;width:100vw}}
-  #legend{{position:fixed;bottom:20px;left:12px;z-index:1000;background:rgba(0,0,0,.75);color:#fff;padding:12px 16px;border-radius:10px;font-size:13px;line-height:1.9}}
-  #info{{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:1000;background:rgba(0,0,0,.78);color:#fff;padding:10px 20px;border-radius:8px;font-size:13px;text-align:center;white-space:nowrap}}
+  div#map{{height:100vh;width:100vw}}
+  div#legend{{position:fixed;bottom:20px;left:12px;z-index:1000;background:rgba(0,0,0,.75);color:#fff;padding:12px 16px;border-radius:10px;font-size:13px;line-height:1.9}}
+  div#info{{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:1000;background:rgba(0,0,0,.78);color:#fff;padding:10px 20px;border-radius:8px;font-size:13px;text-align:center;white-space:nowrap}}
 </style>
 </head><body>
 <div id=""map""></div>
