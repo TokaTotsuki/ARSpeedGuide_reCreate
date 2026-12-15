@@ -1,3 +1,4 @@
+#if ARCORE_EXTENSIONS_ENABLED
 using System.Collections;
 using TMPro;
 using UnityEngine;
@@ -349,3 +350,5 @@ namespace ARSpeedGuide.UI
         }
     }
 }
+
+#endif

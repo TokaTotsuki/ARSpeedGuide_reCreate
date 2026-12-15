@@ -1,3 +1,4 @@
+#if ARCORE_EXTENSIONS_ENABLED
 #if UNITY_EDITOR
 using UnityEditor;
 using UnityEngine;
@@ -292,4 +293,6 @@ public static class UFOWarpGateSetupUtility
         return go;
     }
 }
+#endif
+
 #endif

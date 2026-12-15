@@ -1,3 +1,4 @@
+#if ARCORE_EXTENSIONS_ENABLED
 using System.Collections.Generic;
 using Google.XR.ARCoreExtensions;
 using Unity.XR.CoreUtils;
@@ -186,3 +187,5 @@ public class StreetscapeOcclusionRenderer : MonoBehaviour
         }
     }
 }
+
+#endif

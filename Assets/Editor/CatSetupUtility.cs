@@ -1,3 +1,4 @@
+#if ARCORE_EXTENSIONS_ENABLED
 #if UNITY_EDITOR
 using System.IO;
 using System.Linq;
@@ -338,4 +339,6 @@ public static class CatSetupUtility
         return go;
     }
 }
+#endif
+
 #endif

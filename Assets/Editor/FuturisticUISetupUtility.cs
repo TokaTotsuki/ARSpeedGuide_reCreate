@@ -1,3 +1,4 @@
+#if ARCORE_EXTENSIONS_ENABLED
 #if UNITY_EDITOR
 using System.Collections.Generic;
 using ARSpeedGuide.UI;
@@ -237,4 +238,6 @@ public static class FuturisticUISetupUtility
         return list;
     }
 }
+#endif
+
 #endif

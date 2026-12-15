@@ -1,3 +1,4 @@
+#if ARCORE_EXTENSIONS_ENABLED
 // ARNavigationManager.cs (Step 2: Find Place & Get Route)
 using System.Threading.Tasks;
 using System.Collections;
@@ -1472,3 +1473,5 @@ public class ARNavigationManager : MonoBehaviour
         return routePoints[routePoints.Count - 1];
     }
 }
+
+#endif

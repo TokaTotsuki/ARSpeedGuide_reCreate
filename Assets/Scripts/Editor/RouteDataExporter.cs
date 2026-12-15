@@ -1,3 +1,4 @@
+#if ARCORE_EXTENSIONS_ENABLED
 using UnityEngine;
 using UnityEditor;
 using System.Threading.Tasks;
@@ -523,3 +524,5 @@ L.control.layers({{'衛星 (ESRI)':sat,'OpenStreetMap':osm}}).addTo(map);
     }
 }
 
+
+#endif

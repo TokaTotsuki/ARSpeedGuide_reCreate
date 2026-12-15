@@ -1,3 +1,4 @@
+#if ARCORE_EXTENSIONS_ENABLED
 #if UNITY_EDITOR
 using Google.XR.ARCoreExtensions;
 using Unity.XR.CoreUtils;
@@ -344,4 +345,6 @@ public static class LandmarkUFOSetupUtility
         UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(origin.gameObject.scene);
     }
 }
+#endif
+
 #endif
