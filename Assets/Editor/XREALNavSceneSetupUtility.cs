@@ -19,9 +19,11 @@ using UnityEngine.XR.Interaction.Toolkit.UI;
 /// </summary>
 public static class XREALNavSceneSetupUtility
 {
-    private const string NavScenePath       = "Assets/Scenes/XREAL_Navigation.unity";
-    private const string GuidePrefabPath    = "Assets/Prefabs/UFO_Guide.prefab";
-    private const string LandmarkPrefabPath = "Assets/Prefabs/LandmarkUFO.prefab";
+    private const string NavScenePath           = "Assets/Scenes/XREAL_Navigation.unity";
+    private const string GuidePrefabPath        = "Assets/Prefabs/UFO_Guide.prefab";
+    private const string LandmarkPrefabPath     = "Assets/Prefabs/LandmarkUFO.prefab";
+    private const string XrealInteractionPrefab = "Packages/com.xreal.xr/Runtime/Prefabs/XR Interaction Setup.prefab";
+    private const string XrealHomeMenuPrefab    = "Packages/com.xreal.xr/Runtime/Prefabs/HomeMenu.prefab";
 
     [MenuItem("Tools/XREAL/Setup XREAL One Pro Navigation Scene")]
     public static void CreateNavScene()
@@ -39,33 +41,57 @@ public static class XREALNavSceneSetupUtility
         dirLight.intensity = 1.2f;
         lightGo.transform.rotation = Quaternion.Euler(45f, -30f, 0f);
 
-        // 2. XR Origin + Camera Offset + Main Camera（光学シースルー黒背景 + ARPoseDriver）
-        GameObject originGo = new GameObject("XR Origin");
-        XROrigin xrOrigin = originGo.AddComponent<XROrigin>();
+        // 2. XREAL 公式 XR Interaction Setup（XR Origin + 6DoF Camera + Beam Pro 3DoF レーザーポインター + EventSystem + InputActionManager）
+        Camera cam = null;
+        GameObject interactionSetupPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(XrealInteractionPrefab);
+        if (interactionSetupPrefab != null)
+        {
+            GameObject setupInstance = (GameObject)PrefabUtility.InstantiatePrefab(interactionSetupPrefab);
+            setupInstance.name = "XR Interaction Setup";
+            cam = setupInstance.GetComponentInChildren<Camera>(true);
+            if (cam != null)
+            {
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0f, 0f, 0f, 0f); // 光学シースルー（黒＝透過）
+                cam.nearClipPlane = 0.1f;
+                cam.farClipPlane = 120f;
+            }
+            Debug.Log("[XREALNavSetup] XREAL 公式 XR Interaction Setup.prefab を配置しました（Beam Pro ポインター対応）。");
+        }
+        else
+        {
+            // フォールバック：公式プレハブが見つからない場合のみ手動構築
+            Debug.LogWarning("[XREALNavSetup] XR Interaction Setup.prefab が見つからないため最小構成で構築します。");
+            GameObject originGo = new GameObject("XR Origin");
+            XROrigin xrOrigin = originGo.AddComponent<XROrigin>();
+            GameObject offsetGo = new GameObject("Camera Offset");
+            offsetGo.transform.SetParent(originGo.transform, false);
+            GameObject camGo = new GameObject("Main Camera");
+            camGo.tag = "MainCamera";
+            camGo.transform.SetParent(offsetGo.transform, false);
+            cam = camGo.AddComponent<Camera>();
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
+            cam.nearClipPlane = 0.1f;
+            cam.farClipPlane = 120f;
+            camGo.AddComponent<AudioListener>();
+            camGo.AddComponent<ARPoseDriver>();
+            xrOrigin.Camera = cam;
+            xrOrigin.CameraFloorOffsetObject = offsetGo;
+            xrOrigin.RequestedTrackingOriginMode = XROrigin.TrackingOriginMode.Device;
 
-        GameObject offsetGo = new GameObject("Camera Offset");
-        offsetGo.transform.SetParent(originGo.transform, false);
+            GameObject esGo = new GameObject("EventSystem");
+            esGo.AddComponent<EventSystem>();
+            esGo.AddComponent<XRUIInputModule>();
+        }
 
-        GameObject camGo = new GameObject("Main Camera");
-        camGo.tag = "MainCamera";
-        camGo.transform.SetParent(offsetGo.transform, false);
-
-        Camera cam = camGo.AddComponent<Camera>();
-        cam.clearFlags = CameraClearFlags.SolidColor;
-        cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
-        cam.nearClipPlane = 0.1f;
-        cam.farClipPlane = 120f;
-        camGo.AddComponent<AudioListener>();
-        camGo.AddComponent<ARPoseDriver>();
-
-        xrOrigin.Camera = cam;
-        xrOrigin.CameraFloorOffsetObject = offsetGo;
-        xrOrigin.RequestedTrackingOriginMode = XROrigin.TrackingOriginMode.Device;
-
-        // 3. EventSystem (XRUIInputModule)
-        GameObject esGo = new GameObject("EventSystem");
-        esGo.AddComponent<EventSystem>();
-        esGo.AddComponent<XRUIInputModule>();
+        // 3. HomeMenu（Beam Pro 画面のホームボタンでアプリ終了・メニューを開く機能）
+        GameObject homeMenuPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(XrealHomeMenuPrefab);
+        if (homeMenuPrefab != null)
+        {
+            GameObject homeMenu = (GameObject)PrefabUtility.InstantiatePrefab(homeMenuPrefab);
+            homeMenu.name = "HomeMenu";
+        }
 
         // 4. Navigation System (XREALGeoTracker + SidewalkSnapper + XREALNavigationManager)
         GameObject navGo = new GameObject("XREALNavigationSystem");
@@ -90,7 +116,7 @@ public static class XREALNavSceneSetupUtility
 
         var hudFollower = canvasGo.AddComponent<XREALHudFollower>();
         hudFollower.distance = 1.8f;
-        hudFollower.verticalOffset = -0.25f;
+        hudFollower.verticalOffset = -0.05f;
 
         // 上部ステータスバー（常時表示）
         TMP_Text routeInfo = CreateHudTextPanel(canvasGo.transform, "RouteInfoCard", new Vector2(-210f, 200f), new Vector2(460f, 88f), "道案内モード待機中", jpFont, 22);
