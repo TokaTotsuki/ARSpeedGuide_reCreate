@@ -126,7 +126,11 @@ public class XREALNavigationManager : MonoBehaviour
         // GPS ステータス表示（ルート未取得時）
         if (_routeLatLngs.Count == 0 && GeoTracker != null)
         {
-            if (GeoTracker.IsOriginCalibrated)
+            if (!GeoTracker.HasLocationPermission)
+            {
+                SetStatusText("位置情報の権限が未許可です\nBeam Pro の画面（または設定）で位置情報を許可してください");
+            }
+            else if (GeoTracker.IsOriginCalibrated)
             {
                 SetStatusText($"測位完了 (精度 {GeoTracker.CurrentAccuracyMeters:F1}m / 方位 {GeoTracker.CurrentHeadingDeg:F0}°)\n目的地を選んで案内開始を押してください");
             }

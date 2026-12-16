@@ -8,6 +8,7 @@ using UnityEngine.Android;
 /// XREAL Beam Pro (5G) の Android ネイティブ GPS / 磁気コンパスと、
 /// XREAL One Pro + XREAL Eye の 6DoF トラッキングを統合するハイブリッド座標変換コンポーネント。
 /// Active Input Handling が「Input System Package (New)」のみでも例外を出さずに動作する。
+/// LocationManager.requestLocationUpdates により能動的にリアルタイムGPS受信を行う。
 /// </summary>
 public class XREALGeoTracker : MonoBehaviour
 {
@@ -28,6 +29,7 @@ public class XREALGeoTracker : MonoBehaviour
     public float editorFallbackHeadingDeg = 0f;
 
     // 現在の測位状態
+    public bool HasLocationPermission { get; private set; }
     public bool HasGpsFix { get; private set; }
     public bool IsOriginCalibrated { get; private set; }
     public double CurrentLatitude { get; private set; }
@@ -47,8 +49,69 @@ public class XREALGeoTracker : MonoBehaviour
     private AndroidJavaObject _sensorManager;
     private AndroidJavaObject _rotationSensor;
     private HeadingSensorListener _headingListener;
+    private NativeLocationListener _locationListener;
     private bool _androidInitialized = false;
     private bool _permissionRequested = false;
+
+    private class NativeLocationListener : AndroidJavaProxy
+    {
+        private readonly object _lock = new object();
+        private bool _hasPending;
+        private double _lat;
+        private double _lng;
+        private float _acc;
+
+        public NativeLocationListener() : base("android.location.LocationListener") { }
+
+        public void onLocationChanged(AndroidJavaObject location)
+        {
+            if (location == null) return;
+            try
+            {
+                double lat = location.Call<double>("getLatitude");
+                double lng = location.Call<double>("getLongitude");
+                float acc  = location.Call<float>("getAccuracy");
+                lock (_lock)
+                {
+                    _lat = lat;
+                    _lng = lng;
+                    _acc = acc;
+                    _hasPending = true;
+                }
+            }
+            catch { }
+        }
+
+        // Android 12+ のオーバーロード（List<Location>）対策
+        public void onLocationChanged(AndroidJavaObject[] locations)
+        {
+            if (locations != null && locations.Length > 0)
+            {
+                onLocationChanged(locations[locations.Length - 1]);
+            }
+        }
+
+        public void onProviderEnabled(string provider) { }
+        public void onProviderDisabled(string provider) { }
+        public void onStatusChanged(string provider, int status, AndroidJavaObject extras) { }
+
+        public bool TryConsume(out double lat, out double lng, out float acc)
+        {
+            lock (_lock)
+            {
+                if (!_hasPending)
+                {
+                    lat = 0; lng = 0; acc = 999f;
+                    return false;
+                }
+                lat = _lat;
+                lng = _lng;
+                acc = _acc;
+                _hasPending = false;
+                return true;
+            }
+        }
+    }
 
     private class HeadingSensorListener : AndroidJavaProxy
     {
@@ -89,6 +152,7 @@ public class XREALGeoTracker : MonoBehaviour
         TryInitAndroidSensors();
 #else
         // Unity Editor 上では即座にフォールバック座標でテスト可能にする
+        HasLocationPermission = true;
         CurrentLatitude = editorFallbackLat;
         CurrentLongitude = editorFallbackLng;
         CurrentAccuracyMeters = 3.0f;
@@ -112,10 +176,17 @@ public class XREALGeoTracker : MonoBehaviour
             CurrentHeadingDeg = _headingListener.HeadingDeg;
         }
 
+        // 1. 能動的コールバック (requestLocationUpdates) で届いた最新位置を取り込む
+        if (_locationListener != null && _locationListener.TryConsume(out double lat, out double lng, out float acc))
+        {
+            ApplyNewLocation(lat, lng, acc);
+        }
+
+        // 2. 念のため定期ポーリング (getLastKnownLocation) も併用
         if (Time.time >= _nextPollTime)
         {
-            _nextPollTime = Time.time + Mathf.Max(0.2f, gpsPollInterval);
-            PollAndroidLocation();
+            _nextPollTime = Time.time + Mathf.Max(0.5f, gpsPollInterval);
+            PollAndroidLastKnownLocation();
         }
 #endif
     }
@@ -125,6 +196,10 @@ public class XREALGeoTracker : MonoBehaviour
 #if UNITY_ANDROID && !UNITY_EDITOR
         try
         {
+            if (_locationManager != null && _locationListener != null)
+            {
+                _locationManager.Call("removeUpdates", _locationListener);
+            }
             if (_sensorManager != null && _headingListener != null)
             {
                 _sensorManager.Call("unregisterListener", _headingListener);
@@ -137,12 +212,16 @@ public class XREALGeoTracker : MonoBehaviour
 #if UNITY_ANDROID && !UNITY_EDITOR
     private void TryInitAndroidSensors()
     {
-        if (!Permission.HasUserAuthorizedPermission(Permission.FineLocation))
+        bool hasFine   = Permission.HasUserAuthorizedPermission(Permission.FineLocation);
+        bool hasCoarse = Permission.HasUserAuthorizedPermission(Permission.CoarseLocation);
+        HasLocationPermission = hasFine || hasCoarse;
+
+        if (!HasLocationPermission)
         {
             if (!_permissionRequested)
             {
                 _permissionRequested = true;
-                Permission.RequestUserPermission(Permission.FineLocation);
+                Permission.RequestUserPermissions(new[] { Permission.FineLocation, Permission.CoarseLocation });
             }
             return;
         }
@@ -151,9 +230,34 @@ public class XREALGeoTracker : MonoBehaviour
         {
             using (var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
             using (var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity"))
+            using (var looperClass = new AndroidJavaClass("android.os.Looper"))
+            using (var mainLooper = looperClass.CallStatic<AndroidJavaObject>("getMainLooper"))
             {
                 _locationManager = activity.Call<AndroidJavaObject>("getSystemService", "location");
                 _sensorManager   = activity.Call<AndroidJavaObject>("getSystemService", "sensor");
+
+                // 能動的リアルタイムGPS受信を開始（GPS + Network 両方登録）
+                if (_locationManager != null)
+                {
+                    _locationListener = new NativeLocationListener();
+                    string[] activeProviders = { "gps", "network" };
+                    foreach (var provider in activeProviders)
+                    {
+                        try
+                        {
+                            bool enabled = _locationManager.Call<bool>("isProviderEnabled", provider);
+                            if (enabled)
+                            {
+                                _locationManager.Call("requestLocationUpdates", provider, 1000L, 0.5f, _locationListener, mainLooper);
+                                Debug.Log($"[XREALGeo] requestLocationUpdates started for provider: {provider}");
+                            }
+                        }
+                        catch (Exception pex)
+                        {
+                            Debug.LogWarning($"[XREALGeo] Provider {provider} registration skipped: {pex.Message}");
+                        }
+                    }
+                }
 
                 // TYPE_ROTATION_VECTOR (11) で高精度な真北方位を取得
                 if (_sensorManager != null)
@@ -168,7 +272,8 @@ public class XREALGeoTracker : MonoBehaviour
                 }
             }
             _androidInitialized = true;
-            Debug.Log("[XREALGeo] Android LocationManager & RotationVector sensor initialized.");
+            PollAndroidLastKnownLocation();
+            Debug.Log("[XREALGeo] Android LocationManager (active updates) & RotationVector sensor initialized.");
         }
         catch (Exception ex)
         {
@@ -176,7 +281,7 @@ public class XREALGeoTracker : MonoBehaviour
         }
     }
 
-    private void PollAndroidLocation()
+    private void PollAndroidLastKnownLocation()
     {
         if (_locationManager == null) return;
         try
@@ -210,27 +315,37 @@ public class XREALGeoTracker : MonoBehaviour
 
             if (bestLoc != null)
             {
-                CurrentLatitude       = bestLoc.Call<double>("getLatitude");
-                CurrentLongitude      = bestLoc.Call<double>("getLongitude");
-                CurrentAccuracyMeters = bestLoc.Call<float>("getAccuracy");
-                HasGpsFix = (Math.Abs(CurrentLatitude) > 0.0001 || Math.Abs(CurrentLongitude) > 0.0001);
-
-                if (HasGpsFix && !IsOriginCalibrated && CurrentAccuracyMeters <= initialMaxAccuracyMeters)
-                {
-                    CalibrateOriginNow();
-                }
-                else if (HasGpsFix && IsOriginCalibrated && driftCorrectionFactor > 0f && CurrentAccuracyMeters <= 15f)
-                {
-                    ApplyGentleDriftCorrection();
-                }
+                double lat = bestLoc.Call<double>("getLatitude");
+                double lng = bestLoc.Call<double>("getLongitude");
+                float acc  = bestLoc.Call<float>("getAccuracy");
+                ApplyNewLocation(lat, lng, acc);
             }
         }
         catch (Exception ex)
         {
-            Debug.LogWarning($"[XREALGeo] PollAndroidLocation error: {ex.Message}");
+            Debug.LogWarning($"[XREALGeo] PollAndroidLastKnownLocation error: {ex.Message}");
         }
     }
 #endif
+
+    private void ApplyNewLocation(double lat, double lng, float acc)
+    {
+        if (Math.Abs(lat) <= 0.0001 && Math.Abs(lng) <= 0.0001) return;
+
+        CurrentLatitude       = lat;
+        CurrentLongitude      = lng;
+        CurrentAccuracyMeters = acc;
+        HasGpsFix = true;
+
+        if (!IsOriginCalibrated && CurrentAccuracyMeters <= initialMaxAccuracyMeters)
+        {
+            CalibrateOriginNow();
+        }
+        else if (IsOriginCalibrated && driftCorrectionFactor > 0f && CurrentAccuracyMeters <= 15f)
+        {
+            ApplyGentleDriftCorrection();
+        }
+    }
 
     /// <summary>
     /// 現在の GPS 座標・コンパス方位・カメラ 6DoF 位置を基準としてワールド原点をキャリブレーションする。
