@@ -23,7 +23,6 @@ public static class XREALNavSceneSetupUtility
     private const string GuidePrefabPath        = "Assets/Prefabs/UFO_Guide.prefab";
     private const string LandmarkPrefabPath     = "Assets/Prefabs/LandmarkUFO.prefab";
     private const string XrealInteractionPrefab = "Packages/com.xreal.xr/Runtime/Prefabs/XR Interaction Setup.prefab";
-    private const string XrealHomeMenuPrefab    = "Packages/com.xreal.xr/Runtime/Prefabs/HomeMenu.prefab";
 
     [MenuItem("Tools/XREAL/Setup XREAL One Pro Navigation Scene")]
     public static void CreateNavScene()
@@ -85,13 +84,8 @@ public static class XREALNavSceneSetupUtility
             esGo.AddComponent<XRUIInputModule>();
         }
 
-        // 3. HomeMenu（Beam Pro 画面のホームボタンでアプリ終了・メニューを開く機能）
-        GameObject homeMenuPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(XrealHomeMenuPrefab);
-        if (homeMenuPrefab != null)
-        {
-            GameObject homeMenu = (GameObject)PrefabUtility.InstantiatePrefab(homeMenuPrefab);
-            homeMenu.name = "HomeMenu";
-        }
+        // ※HomeMenu は XR Interaction Setup 内の XREALSessionManager がホームボタン押下時のみ動的生成するため、
+        //   シーンには直置きしない（直置きすると起動直後に「Exit?」が表示されてしまう）
 
         // 4. Navigation System (XREALGeoTracker + SidewalkSnapper + XREALNavigationManager)
         GameObject navGo = new GameObject("XREALNavigationSystem");
