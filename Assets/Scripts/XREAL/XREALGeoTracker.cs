@@ -22,6 +22,8 @@ public class XREALGeoTracker : MonoBehaviour
     [Tooltip("長距離歩行時のGPSドリフト緩やか補正係数（0で無効、0.05〜0.15推奨）")]
     [Range(0f, 0.5f)]
     public float driftCorrectionFactor = 0.08f;
+    [Tooltip("磁気偏角補正（度）。東京付近は西偏約7.5度のため -7.5")]
+    public float magneticDeclinationDeg = -7.5f;
 
     [Header("Editor デバッグ用フォールバック座標（法政大学 市ヶ谷キャンパス付近）")]
     public double editorFallbackLat = 35.6956;
@@ -36,6 +38,7 @@ public class XREALGeoTracker : MonoBehaviour
     public double CurrentLongitude { get; private set; }
     public float CurrentAccuracyMeters { get; private set; } = 999f;
     public float CurrentHeadingDeg { get; private set; } = 0f; // 真北=0, 東=90, 南=180, 西=270
+    public bool HasHeading { get; private set; }
 
     // キャリブレーション済み原点（Unity ワールド座標と緯度経度の対応）
     private double _originLat;
@@ -115,34 +118,86 @@ public class XREALGeoTracker : MonoBehaviour
 
     private class HeadingSensorListener : AndroidJavaProxy
     {
-        public float HeadingDeg = 0f;
-        public bool HasHeading = false;
-        private readonly float[] _rotMatrix = new float[9];
-        private readonly float[] _orientAngles = new float[3];
+        private readonly object _lock = new object();
+        private float _headingDeg = 0f;
+        private bool _hasHeading = false;
 
         public HeadingSensorListener() : base("android.hardware.SensorEventListener") { }
 
         public void onSensorChanged(AndroidJavaObject sensorEvent)
         {
+            if (sensorEvent == null) return;
             try
             {
+                // Android TYPE_ROTATION_VECTOR / TYPE_GEOMAGNETIC_ROTATION_VECTOR は
+                // ENU（X=東, Y=北, Z=上）に対するデバイスのクォータニオン (qx, qy, qz[, qw]) を返す。
+                // ※SensorManager.getRotationMatrixFromVector へ C# の float[] を渡しても
+                //   JNI の値コピー仕様で書き戻されないため、C# 側で直接回転行列・方位角を算出する。
                 float[] values = sensorEvent.Get<float[]>("values");
                 if (values == null || values.Length < 3) return;
 
-                using (var smClass = new AndroidJavaClass("android.hardware.SensorManager"))
+                float qx = values[0];
+                float qy = values[1];
+                float qz = values[2];
+                float qw;
+                if (values.Length >= 4)
                 {
-                    smClass.CallStatic("getRotationMatrixFromVector", _rotMatrix, values);
-                    smClass.CallStatic("getOrientation", _rotMatrix, _orientAngles);
-                    float azimuthDeg = _orientAngles[0] * Mathf.Rad2Deg;
-                    if (azimuthDeg < 0f) azimuthDeg += 360f;
-                    HeadingDeg = azimuthDeg;
-                    HasHeading = true;
+                    qw = values[3];
+                }
+                else
+                {
+                    float t = 1f - qx * qx - qy * qy - qz * qz;
+                    qw = (t > 0f) ? Mathf.Sqrt(t) : 0f;
+                }
+
+                // 正規化
+                float mag = Mathf.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+                if (mag < 0.0001f) return;
+                qx /= mag; qy /= mag; qz /= mag; qw /= mag;
+
+                // デバイス座標 → ENU 座標の回転行列 R のうち、
+                // デバイス +Y 軸（Beam Pro 先端・レーザー方向）の東(R1)・北(R4)成分を算出
+                float sqX = 2f * qx * qx;
+                float sqZ = 2f * qz * qz;
+                float qxy = 2f * qx * qy;
+                float qzw = 2f * qz * qw;
+
+                float east  = qxy - qzw;          // R[1]
+                float north = 1f - sqX - sqZ;     // R[4]
+
+                // 端末がほぼ垂直に立っている場合は背面(-Z)の水平投影を使用
+                if (east * east + north * north < 0.05f)
+                {
+                    float qxz = 2f * qx * qz;
+                    float qyw = 2f * qy * qw;
+                    float qyz = 2f * qy * qz;
+                    float qxw = 2f * qx * qw;
+                    east  = -(qxz + qyw);         // -R[2]
+                    north = -(qyz - qxw);         // -R[5]
+                }
+
+                float azimuthDeg = Mathf.Atan2(east, north) * Mathf.Rad2Deg;
+                if (azimuthDeg < 0f) azimuthDeg += 360f;
+
+                lock (_lock)
+                {
+                    _headingDeg = azimuthDeg;
+                    _hasHeading = true;
                 }
             }
             catch { }
         }
 
         public void onAccuracyChanged(AndroidJavaObject sensor, int accuracy) { }
+
+        public bool TryGetHeading(out float deg)
+        {
+            lock (_lock)
+            {
+                deg = _headingDeg;
+                return _hasHeading;
+            }
+        }
     }
 #endif
 
@@ -157,6 +212,7 @@ public class XREALGeoTracker : MonoBehaviour
         CurrentLongitude = editorFallbackLng;
         CurrentAccuracyMeters = 3.0f;
         CurrentHeadingDeg = editorFallbackHeadingDeg;
+        HasHeading = true;
         HasGpsFix = true;
         CalibrateOriginNow();
 #endif
@@ -171,9 +227,10 @@ public class XREALGeoTracker : MonoBehaviour
             return;
         }
 
-        if (_headingListener != null && _headingListener.HasHeading)
+        if (_headingListener != null && _headingListener.TryGetHeading(out float magDeg))
         {
-            CurrentHeadingDeg = _headingListener.HeadingDeg;
+            CurrentHeadingDeg = Mathf.Repeat(magDeg + magneticDeclinationDeg, 360f);
+            HasHeading = true;
         }
 
         // 1. 能動的コールバック (requestLocationUpdates) で届いた最新位置を取り込む
@@ -259,15 +316,24 @@ public class XREALGeoTracker : MonoBehaviour
                     }
                 }
 
-                // TYPE_ROTATION_VECTOR (11) で高精度な真北方位を取得
+                // TYPE_ROTATION_VECTOR (11) で高精度な真北方位を取得（未対応なら TYPE_GEOMAGNETIC_ROTATION_VECTOR (20)）
                 if (_sensorManager != null)
                 {
                     _rotationSensor = _sensorManager.Call<AndroidJavaObject>("getDefaultSensor", 11);
+                    if (_rotationSensor == null)
+                    {
+                        _rotationSensor = _sensorManager.Call<AndroidJavaObject>("getDefaultSensor", 20);
+                    }
                     if (_rotationSensor != null)
                     {
                         _headingListener = new HeadingSensorListener();
                         // SENSOR_DELAY_UI (2)
                         _sensorManager.Call<bool>("registerListener", _headingListener, _rotationSensor, 2);
+                        Debug.Log("[XREALGeo] RotationVector sensor registered.");
+                    }
+                    else
+                    {
+                        Debug.LogWarning("[XREALGeo] No RotationVector sensor found on this device.");
                     }
                 }
             }
