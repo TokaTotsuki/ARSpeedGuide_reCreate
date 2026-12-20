@@ -87,11 +87,12 @@ public static class XREALNavSceneSetupUtility
         // ※HomeMenu は XR Interaction Setup 内の XREALSessionManager がホームボタン押下時のみ動的生成するため、
         //   シーンには直置きしない（直置きすると起動直後に「Exit?」が表示されてしまう）
 
-        // 4. Navigation System (XREALGeoTracker + SidewalkSnapper + XREALNavigationManager)
+        // 4. Navigation System (XREALGeoTracker + SidewalkSnapper + XREALNavigationManager + XREALCaptureController)
         GameObject navGo = new GameObject("XREALNavigationSystem");
-        var geoTracker = navGo.AddComponent<XREALGeoTracker>();
-        var snapper    = navGo.AddComponent<SidewalkSnapper_fromJSON>();
-        var navMgr     = navGo.AddComponent<XREALNavigationManager>();
+        var geoTracker  = navGo.AddComponent<XREALGeoTracker>();
+        var snapper     = navGo.AddComponent<SidewalkSnapper_fromJSON>();
+        var navMgr      = navGo.AddComponent<XREALNavigationManager>();
+        var captureCtrl = navGo.AddComponent<XREALCaptureController>();
         navMgr.GeoTracker        = geoTracker;
         navMgr.SidewalkSnapper   = snapper;
         navMgr.GuideUFOPrefab    = AssetDatabase.LoadAssetAtPath<GameObject>(GuidePrefabPath);
@@ -118,8 +119,15 @@ public static class XREALNavSceneSetupUtility
         navMgr.RouteInfoText = routeInfo;
         navMgr.StatusText    = statusTxt;
 
-        // HUD 折りたたみボタン
+        // 常時表示アクションバー（HUD 折りたたみ中でも録画・撮影・開閉が可能）
+        Button photoBtn  = CreateCyberButton(canvasGo.transform, "PhotoBtn",     "撮影",     new Vector2(110f, 125f), new Vector2(110f, 44f), jpFont, 16);
+        Button recordBtn = CreateCyberButton(canvasGo.transform, "RecordBtn",    "● MR録画", new Vector2(245f, 125f), new Vector2(140f, 44f), jpFont, 16);
         Button toggleBtn = CreateCyberButton(canvasGo.transform, "ToggleHudBtn", "HUD 開閉", new Vector2(390f, 125f), new Vector2(120f, 44f), jpFont, 16);
+
+        captureCtrl.photoButton       = photoBtn;
+        captureCtrl.recordButton      = recordBtn;
+        captureCtrl.recordButtonLabel = recordBtn.GetComponentInChildren<TMP_Text>();
+        captureCtrl.statusText        = statusTxt;
 
         // 折りたたみ可能な操作パネル
         GameObject controlPanel = new GameObject("ControlPanel", typeof(RectTransform));
