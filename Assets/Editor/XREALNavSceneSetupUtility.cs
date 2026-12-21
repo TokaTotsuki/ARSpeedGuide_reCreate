@@ -139,12 +139,13 @@ public static class XREALNavSceneSetupUtility
         cpRt.anchoredPosition = new Vector2(0f, -55f);
         hudFollower.collapsiblePanel = controlPanel;
 
-        // プリセット＆アクションボタン群
-        navMgr.Preset1Button       = CreateCyberButton(controlPanel.transform, "Preset1Btn",     "市ヶ谷駅",   new Vector2(-330f, 110f), new Vector2(180f, 56f), jpFont, 20);
-        navMgr.Preset2Button       = CreateCyberButton(controlPanel.transform, "Preset2Btn",     "飯田橋駅",   new Vector2(-130f, 110f), new Vector2(180f, 56f), jpFont, 20);
-        navMgr.NavigateButton      = CreateCyberButton(controlPanel.transform, "NavigateBtn",    "案内開始",   new Vector2(70f, 110f),   new Vector2(180f, 56f), jpFont, 20);
-        navMgr.StartMovementButton = CreateCyberButton(controlPanel.transform, "StartMoveBtn",   "移動開始",   new Vector2(270f, 110f),  new Vector2(180f, 56f), jpFont, 20);
-        navMgr.RecalibrateButton   = CreateCyberButton(controlPanel.transform, "RecalibrateBtn", "方位補正",   new Vector2(270f, -100f), new Vector2(180f, 56f), jpFont, 18);
+        // プリセット＆アクションボタン群（市ヶ谷駅・飯田橋駅・天台駅・案内開始・移動開始）
+        navMgr.Preset1Button       = CreateCyberButton(controlPanel.transform, "Preset1Btn",     "市ヶ谷駅",   new Vector2(-350f, 110f), new Vector2(160f, 56f), jpFont, 19);
+        navMgr.Preset2Button       = CreateCyberButton(controlPanel.transform, "Preset2Btn",     "飯田橋駅",   new Vector2(-175f, 110f), new Vector2(160f, 56f), jpFont, 19);
+        navMgr.Preset3Button       = CreateCyberButton(controlPanel.transform, "Preset3Btn",     "天台駅",     new Vector2(0f,    110f), new Vector2(160f, 56f), jpFont, 19);
+        navMgr.NavigateButton      = CreateCyberButton(controlPanel.transform, "NavigateBtn",    "案内開始",   new Vector2(175f,  110f), new Vector2(160f, 56f), jpFont, 19);
+        navMgr.StartMovementButton = CreateCyberButton(controlPanel.transform, "StartMoveBtn",   "移動開始",   new Vector2(350f,  110f), new Vector2(160f, 56f), jpFont, 19);
+        navMgr.RecalibrateButton   = CreateCyberButton(controlPanel.transform, "RecalibrateBtn", "方位補正",   new Vector2(350f, -100f), new Vector2(160f, 56f), jpFont, 18);
 
         // ロールピッカー群（隠し TMP_Dropdown + RollPickerUI）
         var (modeDd, modePk) = CreateHiddenDropdownAndPicker(controlPanel.transform, "Mode",   "案内モード", new Vector2(-310f, -40f), new Vector2(220f, 110f), jpFont);

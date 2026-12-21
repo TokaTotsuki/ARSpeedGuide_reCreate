@@ -54,8 +54,12 @@ public class XREALNavigationManager : MonoBehaviour
     public Button RecalibrateButton;
     public Button Preset1Button;
     public Button Preset2Button;
+    public Button Preset3Button;
     public string Preset1Destination = "市ヶ谷駅";
     public string Preset2Destination = "飯田橋駅";
+    public string Preset3Destination = "天台駅";
+    public double Preset3Lat = 35.6316121;
+    public double Preset3Lng = 140.1128909;
     public TMP_Dropdown ModeDropdown;
     public TMP_Dropdown SpeedDropdown;
     public TMP_Dropdown ArrivalHourDropdown;
@@ -247,6 +251,15 @@ public class XREALNavigationManager : MonoBehaviour
                 _ = SearchAndDrawRouteAsync(Preset2Destination);
             });
         }
+        if (Preset3Button != null)
+        {
+            Preset3Button.onClick.RemoveAllListeners();
+            Preset3Button.onClick.AddListener(() =>
+            {
+                if (DestinationInputField != null) DestinationInputField.text = Preset3Destination;
+                _ = SearchAndDrawRouteToLatLngAsync(Preset3Destination, Preset3Lat, Preset3Lng);
+            });
+        }
     }
 
     private void OnModeChanged(int index)
@@ -284,7 +297,7 @@ public class XREALNavigationManager : MonoBehaviour
         if (HourPicker != null)   HourPicker.SetHighlightState(isOrange, isOrange);
         if (MinutePicker != null) MinutePicker.SetHighlightState(isOrange, isOrange);
 
-        var btns = new[] { NavigateButton, StartMovementButton, RecalibrateButton, Preset1Button, Preset2Button };
+        var btns = new[] { NavigateButton, StartMovementButton, RecalibrateButton, Preset1Button, Preset2Button, Preset3Button };
         foreach (var b in btns)
         {
             if (b == null) continue;
@@ -394,9 +407,35 @@ public class XREALNavigationManager : MonoBehaviour
             }
 
             var place = placeRes.places[0];
-            SetStatusText($"「{place.displayName.text}」への徒歩ルートを計算中…");
+            await SearchAndDrawRouteToLatLngAsync(place.displayName.text, place.location.latitude, place.location.longitude);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"[XREALNav] Route error: {ex}");
+            SetStatusText($"ルート検索エラー: {ex.Message}");
+        }
+    }
 
-            // 2. Routes API で徒歩ルートを取得
+    /// <summary>
+    /// 目的地名と緯度・経度を指定して直接徒歩ルートを取得・描画する（天台駅など座標指定プリセット用）
+    /// </summary>
+    public async Task SearchAndDrawRouteToLatLngAsync(string destinationLabel, double destLat, double destLng)
+    {
+        if (GeoTracker == null || !GeoTracker.HasGpsFix)
+        {
+            SetStatusText("GPS測位が完了してから案内を開始してください");
+            return;
+        }
+        if (!GeoTracker.IsOriginCalibrated)
+        {
+            GeoTracker.CalibrateOriginNow();
+        }
+
+        SetStatusText($"「{destinationLabel}」への徒歩ルートを計算中…");
+
+        try
+        {
+            // Routes API で徒歩ルートを取得
             string routesUrl = "https://routes.googleapis.com/directions/v2:computeRoutes";
             var routeReq = new
             {
@@ -411,7 +450,7 @@ public class XREALNavigationManager : MonoBehaviour
                 {
                     location = new
                     {
-                        latLng = new { latitude = place.location.latitude, longitude = place.location.longitude }
+                        latLng = new { latitude = destLat, longitude = destLng }
                     }
                 },
                 travelMode = "WALK",
@@ -459,7 +498,7 @@ public class XREALNavigationManager : MonoBehaviour
             UpdateRouteInfoHUD();
 
             if (StartMovementButton != null) StartMovementButton.interactable = true;
-            SetStatusText($"ルート作成完了 ({_routeDistanceMeters}m)！「移動開始」を押してください");
+            SetStatusText($"「{destinationLabel}」ルート作成完了 ({_routeDistanceMeters}m)！\n「移動開始」を押してください");
         }
         catch (Exception ex)
         {
