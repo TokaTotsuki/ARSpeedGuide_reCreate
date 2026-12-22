@@ -1,6 +1,6 @@
-# ARSpeedGuide_reCreate
+# OnTimeWalker
 
-[![Current Version](https://img.shields.io/badge/version-v0.8.0-blue.svg)](https://github.com/TokaTotsuki/ARSpeedGuide_reCreate)
+[![Current Version](https://img.shields.io/badge/version-v0.8.0-blue.svg)](https://github.com/TokaTotsuki/OnTimeWalker)
 [![Unity](https://img.shields.io/badge/Unity-2022.3.62f2-black.svg)](https://unity.com/)
 [![ARCore](https://img.shields.io/badge/ARCore%20Extensions-1.51.0-green.svg)](https://developers.google.com/ar)
 

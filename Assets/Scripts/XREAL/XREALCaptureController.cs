@@ -143,7 +143,7 @@ public class XREALCaptureController : MonoBehaviour
             }
 
             string ts = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-            _currentVideoPath = Path.Combine(Application.persistentDataPath, $"ARSpeedGuide_{ts}.mp4");
+            _currentVideoPath = Path.Combine(Application.persistentDataPath, $"OnTimeWalker_{ts}.mp4");
             _videoCapture.StartRecordingAsync(_currentVideoPath, recResult =>
             {
                 _isRecordingBusy = false;
@@ -184,7 +184,7 @@ public class XREALCaptureController : MonoBehaviour
 
                 if (!string.IsNullOrEmpty(savedPath))
                 {
-                    string displayName = $"ARSpeedGuide_{DateTime.Now:yyyyMMdd_HHmmss}.mp4";
+                    string displayName = $"OnTimeWalker_{DateTime.Now:yyyyMMdd_HHmmss}.mp4";
                     StartCoroutine(InsertVideoDelayed(savedPath, displayName));
                 }
                 else
@@ -201,7 +201,7 @@ public class XREALCaptureController : MonoBehaviour
         try
         {
             EnsureGalleryProvider();
-            _galleryProvider.InsertVideo(filePath, displayName, "ARSpeedGuide");
+            _galleryProvider.InsertVideo(filePath, displayName, "OnTimeWalker");
             SetStatus($"録画をギャラリーへ保存しました\n({displayName})");
         }
         catch (Exception ex)
@@ -293,7 +293,7 @@ public class XREALCaptureController : MonoBehaviour
 
     private void SavePhotoBytes(byte[] pngBytes)
     {
-        string filename = $"ARSpeedGuide_{DateTime.Now:yyyyMMdd_HHmmss}.png";
+        string filename = $"OnTimeWalker_{DateTime.Now:yyyyMMdd_HHmmss}.png";
         try
         {
             string dir = Path.Combine(Application.persistentDataPath, "XrealShots");
@@ -301,7 +301,7 @@ public class XREALCaptureController : MonoBehaviour
             File.WriteAllBytes(Path.Combine(dir, filename), pngBytes);
 
             EnsureGalleryProvider();
-            _galleryProvider.InsertImage(pngBytes, filename, "ARSpeedGuide");
+            _galleryProvider.InsertImage(pngBytes, filename, "OnTimeWalker");
             SetStatus($"撮影完了！ギャラリーへ保存しました\n({filename})");
         }
         catch (Exception ex)
